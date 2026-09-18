@@ -50,15 +50,23 @@ const CREATOR_UID = defineString('SALES_PORTAL_CREATOR_UID', { default: '' })
 const APP_BASE_URL = defineString('TASK_MANAGER_BASE_URL', { default: '' })
 
 /**
- * Workflow aliases the portal is allowed to ask for.
+ * Workflow aliases the portal is allowed to ask for, and the document ids that
+ * might implement each one — tried in order, first existing wins.
  *
- * The portal sends a stable name; we map it to whichever document currently
- * implements it. That keeps workflow ids — which the authoring UI can slugify
- * and rename — out of the other codebase entirely. Adding the sales or basic
- * workflow later is one line here and needs no portal release.
+ * A LIST rather than one id, because the same workflow has different ids
+ * depending on how a tenant got it. Seeded tenants (seedCollabWorkflow.ts) use
+ * 'collab-default'; a tenant authored through the wizard gets an id slugified
+ * from its display name, which is why clm-phase-1 calls it plain 'tender'.
+ * Pinning either one breaks the other.
+ *
+ * Matching on id and not displayName is deliberate: the authoring UI lets a
+ * tenant rename a workflow, and a rename must not sever this integration.
  */
-const WORKFLOW_BY_ALIAS: Record<string, string> = {
-  tender: 'collab-default',
+const WORKFLOW_BY_ALIAS: Record<string, readonly string[]> = {
+  tender: ['tender', 'collab-default'],
+  // What the portal asks for now. `tender` stays mapped: projects created
+  // before the switch stored that alias and must still resolve.
+  'empanelled-clients': ['empanelled-clients'],
 }
 
 const DEFAULT_WORKFLOW_ALIAS = 'tender'
@@ -100,7 +108,7 @@ function parsePayload(body: unknown): SalesLeadPayload {
   if (!title) throw new BadRequest('title is required')
 
   const workflow = str(raw.workflow) ?? DEFAULT_WORKFLOW_ALIAS
-  if (!(workflow in WORKFLOW_BY_ALIAS)) {
+  if (!Object.hasOwn(WORKFLOW_BY_ALIAS, workflow)) {
     throw new BadRequest(
       `Unknown workflow "${workflow}". Known: ${Object.keys(WORKFLOW_BY_ALIAS).join(', ')}`,
     )
@@ -151,6 +159,23 @@ function projectIdForLead(leadId: string): string {
 }
 
 /**
+ * The first candidate document that actually exists for an alias.
+ *
+ * Costs one read per candidate until a hit — two at worst, and the common
+ * tenant hits on the first.
+ */
+async function resolveWorkflow(
+  db: ReturnType<typeof getFirestore>,
+  alias: string,
+): Promise<WorkflowLike | null> {
+  for (const id of WORKFLOW_BY_ALIAS[alias] ?? []) {
+    const snapshot = await db.doc(`workflows/${id}`).get()
+    if (snapshot.exists) return { ...snapshot.data(), id: snapshot.id } as WorkflowLike
+  }
+  return null
+}
+
+/**
  * The closing rep's uid HERE, when they happen to have an account.
  *
  * Used only to add them to `accessKeys` so they can watch the deal they
@@ -192,24 +217,26 @@ export const createProjectFromSales = onRequest(
     }
 
     const db = getFirestore()
-    const workflowId = WORKFLOW_BY_ALIAS[payload.workflow]
     const projectId = projectIdForLead(payload.leadId)
     const baseUrl = APP_BASE_URL.value().trim().replace(/\/+$/, '')
     const projectUrl = baseUrl ? `${baseUrl}/projects/${projectId}` : undefined
 
     try {
-      const workflowSnapshot = await db.doc(`workflows/${workflowId}`).get()
-      if (!workflowSnapshot.exists) {
+      const workflow = await resolveWorkflow(db, payload.workflow)
+      if (!workflow) {
         // A misconfigured tenant, not a bad request — the portal can't fix this.
-        logger.error('workflow missing; cannot create project', { workflowId })
+        const tried = WORKFLOW_BY_ALIAS[payload.workflow] ?? []
+        logger.error('workflow missing; cannot create project', {
+          alias: payload.workflow,
+          tried,
+        })
         response.status(503).json({
           ok: false,
-          error: `This workspace has no "${payload.workflow}" workflow set up yet`,
+          error: `This workspace has no "${payload.workflow}" workflow (looked for: ${tried.join(', ')})`,
         })
         return
       }
-
-      const workflow = { ...workflowSnapshot.data(), id: workflowSnapshot.id } as WorkflowLike
+      const workflowId = workflow.id
 
       const createdBy = CREATOR_UID.value().trim()
       if (!createdBy) {
