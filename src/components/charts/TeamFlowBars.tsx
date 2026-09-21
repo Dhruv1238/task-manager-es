@@ -14,17 +14,36 @@ export interface TeamFlowDatum {
   teamId: string
   teamName: string
   efficiency: number // 0..1
+  // Raw totals behind the ratio, so the tooltip can show the days as well as
+  // the percentage.
+  activeMs?: number
+  totalMs?: number
+}
+
+const DAY_MS = 86_400_000
+
+// 1.5 → '1.5d'. Sub-day spans keep one decimal; longer ones round to whole days
+// (nobody reads "12.3d" as more precise than "12d").
+function days(ms: number): string {
+  const d = ms / DAY_MS
+  return `${d < 10 ? Math.round(d * 10) / 10 : Math.round(d)}d`
 }
 
 interface Props {
   data: TeamFlowDatum[]
   title?: string
   subtitle?: string
+  className?: string
 }
 
 // Flow efficiency compared across teams → sorted horizontal bars (magnitude by
 // identity). Bars beat rings here because rings can't be compared across many.
-export default function TeamFlowBars({ data, title = 'Team flow efficiency', subtitle }: Props) {
+export default function TeamFlowBars({
+  data,
+  title = 'Team flow efficiency',
+  subtitle,
+  className,
+}: Props) {
   const height = Math.max(160, data.length * 40)
   return (
     <ChartCard
@@ -32,6 +51,7 @@ export default function TeamFlowBars({ data, title = 'Team flow efficiency', sub
       subtitle={subtitle ?? 'Hands-on stage time ÷ total elapsed (excl. on-hold), per attached team'}
       empty={data.length === 0}
       height={height}
+      className={className}
     >
       <ResponsiveContainer width="100%" height="100%">
         <BarChart
@@ -59,7 +79,16 @@ export default function TeamFlowBars({ data, title = 'Team flow efficiency', sub
             itemStyle={{ color: 'var(--color-fg-muted)' }}
             labelStyle={LABEL_STYLE}
             cursor={{ fill: 'var(--color-line-subtle)' }}
-            formatter={(value) => [`${Math.round(Number(value) * 100)}%`, 'Efficiency']}
+            formatter={(value, _name, item) => {
+              const d = item?.payload as TeamFlowDatum | undefined
+              const pctText = `${Math.round(Number(value) * 100)}%`
+              return [
+                d?.totalMs
+                  ? `${pctText} · ${days(d.activeMs ?? 0)} active of ${days(d.totalMs)}`
+                  : pctText,
+                'Efficiency',
+              ]
+            }}
           />
           <Bar
             dataKey="efficiency"

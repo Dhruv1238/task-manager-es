@@ -58,7 +58,11 @@ export default function UsageAnalytics() {
           <TrendLine
             title="On-time submission rate"
             subtitle="On-time ÷ pursued tenders, by month of submission"
-            data={ot.points.map((p) => ({ label: p.month, value: p.rate }))}
+            data={ot.points.map((p) => ({
+              label: p.month,
+              value: p.rate,
+              detail: `${p.onTime} of ${p.total} submitted`,
+            }))}
             percent
           />
           <TrendLine
@@ -71,7 +75,11 @@ export default function UsageAnalytics() {
           <TrendLine
             title="Active users trend"
             subtitle="People with ≥1 action ÷ users onboarded by then, by month"
-            data={metrics.activeUsers.map((p) => ({ label: p.month, value: p.rate }))}
+            data={metrics.activeUsers.map((p) => ({
+              label: p.month,
+              value: p.rate,
+              detail: `${p.active} of ${p.onboarded} users`,
+            }))}
             percent
           />
         </div>

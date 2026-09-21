@@ -39,6 +39,10 @@ function edgeAlignedTick({
 export interface TrendPoint {
   label: string
   value: number
+  // Optional counts behind the plotted value, appended to the tooltip. A rate
+  // on its own ("23%") hides its denominator, so percent series pass the raw
+  // numerator/denominator here (e.g. '12 of 52 users').
+  detail?: string
 }
 
 interface Props {
@@ -80,7 +84,11 @@ export default function TrendLine({ title, subtitle, data, percent, valueSuffix,
             itemStyle={{ color: 'var(--color-fg-muted)' }}
             labelStyle={LABEL_STYLE}
             cursor={{ stroke: 'var(--color-line-strong)' }}
-            formatter={(value) => [fmt(Number(value)), title]}
+            formatter={(value, _name, item) => {
+              const detail = (item?.payload as TrendPoint | undefined)?.detail
+              const shown = fmt(Number(value))
+              return [detail ? `${shown} · ${detail}` : shown, title]
+            }}
           />
           {reference && (
             <ReferenceLine

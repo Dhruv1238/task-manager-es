@@ -387,12 +387,14 @@ export function winRateSeries(projects: Project[]): WinRatePoint[] {
   })
 }
 
-// #6 Team flow efficiency: active% per team, aggregated over the window.
+// #6 Team flow efficiency: active% per team, aggregated over the window. The
+// raw ms totals ride along so the chart tooltip can show the days behind the
+// ratio — a bare percentage hides whether it came from 2 days or 200.
 export function teamFlowEfficiency(
   projects: Project[],
   teams: Array<{ id: string; name: string }>,
   nowMs: number,
-): Array<{ teamId: string; teamName: string; efficiency: number }> {
+): Array<{ teamId: string; teamName: string; efficiency: number; activeMs: number; totalMs: number }> {
   const agg = new Map<string, { active: number; total: number }>()
   for (const p of projects) {
     const eff = flowEfficiency(p, nowMs)
@@ -410,6 +412,8 @@ export function teamFlowEfficiency(
       teamId,
       teamName: nameById.get(teamId) ?? teamId,
       efficiency: a.total ? a.active / a.total : 0,
+      activeMs: a.active,
+      totalMs: a.total,
     }))
     .sort((a, b) => b.efficiency - a.efficiency)
 }

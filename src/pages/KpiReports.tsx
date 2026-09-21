@@ -50,13 +50,21 @@ export default function KpiReports() {
         <TrendLine
           title="On-time submission rate"
           subtitle="On-time ÷ pursued tenders, by month of submission"
-          data={ot.points.map((p) => ({ label: p.month, value: p.rate }))}
+          data={ot.points.map((p) => ({
+            label: p.month,
+            value: p.rate,
+            detail: `${p.onTime} of ${p.total} submitted`,
+          }))}
           percent
         />
         <TrendLine
           title="Throughput per head"
           subtitle="Projects closed ÷ active contributors, by quarter"
-          data={metrics.throughput.map((p) => ({ label: p.quarter, value: p.perHead }))}
+          data={metrics.throughput.map((p) => ({
+            label: p.quarter,
+            value: p.perHead,
+            detail: `${p.closed} closed ÷ ${p.heads} active`,
+          }))}
         />
         <TrendLine
           title="Rework rate trend"
@@ -66,16 +74,26 @@ export default function KpiReports() {
         <TrendLine
           title="Win rate"
           subtitle="Awarded ÷ (awarded + lost), by quarter of decision"
-          data={metrics.winRate.map((p) => ({ label: p.quarter, value: p.rate }))}
+          data={metrics.winRate.map((p) => ({
+            label: p.quarter,
+            value: p.rate,
+            detail: `${p.awarded} won of ${p.awarded + p.lost} decided`,
+          }))}
           percent
         />
-        <TeamFlowBars data={metrics.teamFlow} />
         <TrendLine
           title="Active users trend"
           subtitle="People with ≥1 action ÷ users onboarded by then, by month"
-          data={metrics.activeUsers.map((p) => ({ label: p.month, value: p.rate }))}
+          data={metrics.activeUsers.map((p) => ({
+            label: p.month,
+            value: p.rate,
+            detail: `${p.active} of ${p.onboarded} users`,
+          }))}
           percent
         />
+        {/* Last, full width: one bar per team makes this the tallest card, and
+            a half-column would leave the row beside it empty. */}
+        <TeamFlowBars data={metrics.teamFlow} className="lg:col-span-2" />
       </div>
 
       {/* Definitions — one entry per card, in the order they appear above. */}
@@ -126,6 +144,10 @@ export default function KpiReports() {
           per project.</i> Falling = review loops are catching less rework.
         </li>
         <li>
+          <b>Active users trend (chart):</b> for each month, distinct people with ≥1 action ÷ how
+          many users had been onboarded by that month's end — the adoption trajectory over time.
+        </li>
+        <li>
           <b>Team flow efficiency (bars), step by step:</b> ① every stage change is timestamped
           automatically, so we know how long a project sat in each stage → ② hands-on stages
           (eligibility review, task setup, execution, lead review) count as <i>active</i>; queue
@@ -135,10 +157,6 @@ export default function KpiReports() {
           ≈ 62%.</i> Task check-box updates are deliberately not timed — stage timestamps are
           automatic, while task statuses depend on people remembering to update them. Note: a
           project with no team attached counts toward no bar.
-        </li>
-        <li>
-          <b>Active users trend (chart):</b> for each month, distinct people with ≥1 action ÷ how
-          many users had been onboarded by that month's end — the adoption trajectory over time.
         </li>
       </KpiDefinitions>
     </main>
