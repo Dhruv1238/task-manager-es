@@ -23,6 +23,10 @@ import RolesHierarchy from './pages/RolesHierarchy'
 // (which never visits an authoring route) pays for it. The old wizard/editor
 // modules remain in the repo, just no longer routed.
 const FlowAuthoring = lazy(() => import('./pages/FlowAuthoring'))
+// Tender Intelligence prototype — an open walkthrough at /demo/*. Its own lazy
+// chunk with nested routes inside, so the production shell never loads it and
+// App.tsx only knows the one path. No Firebase reads or writes behind it.
+const TenderIntelDemo = lazy(() => import('./demo/TenderIntelDemo'))
 import Me from './pages/Me'
 import MemberTasks from './pages/MemberTasks'
 import NotFound from './pages/NotFound'
@@ -75,6 +79,14 @@ function App() {
             ) : (
               <Login />
             )
+          }
+        />
+        <Route
+          path="/demo/*"
+          element={
+            <Suspense fallback={<CanvasLoading />}>
+              <TenderIntelDemo />
+            </Suspense>
           }
         />
         <Route element={<ProtectedRoute />}>

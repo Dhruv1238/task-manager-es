@@ -1,0 +1,200 @@
+import type { CompanyProfile, Experience, FeedItem, Gaps } from '../data/types'
+import { HIVE_API } from './config'
+import type {
+  AnswerInput,
+  AssessmentVersion,
+  CompanyFact,
+  DocumentUploadOptions,
+  DocumentUploadResult,
+  FeedbackInput,
+  HiveHealth,
+  HiveMeta,
+  LiveRunEvent,
+  OpenQuestion,
+  OutcomeInput,
+  OutcomeRecord,
+  OutcomeResponse,
+  PackFiles,
+  PackFormat,
+  PackGenerateResult,
+  RunSummary,
+  TenderDetail,
+  TenderSummary,
+  UploadOptions,
+  UploadResult,
+} from './types'
+
+/** A non-2xx answer from the service; `message` carries FastAPI's `detail`. */
+export class HiveApiError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'HiveApiError'
+    this.status = status
+  }
+}
+
+function detailOf(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object') return undefined
+  const d = (body as { detail?: unknown }).detail
+  if (typeof d === 'string') return d
+  if (Array.isArray(d)) return d.map((x) => (x && typeof x === 'object' && 'msg' in x ? String(x.msg) : String(x))).join('; ')
+  return undefined
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(`${HIVE_API}${path}`, { ...init, headers: { Accept: 'application/json', ...init?.headers } })
+  } catch {
+    throw new HiveApiError(0, `Could not reach the HIVE service at ${HIVE_API}`)
+  }
+  if (!res.ok) {
+    let message = `${res.status} ${res.statusText}`.trim()
+    try {
+      message = detailOf(await res.json()) ?? message
+    } catch {
+      // not JSON — keep the status line
+    }
+    throw new HiveApiError(res.status, message)
+  }
+  return (await res.json()) as T
+}
+
+const enc = encodeURIComponent
+
+export const fetchMeta = () => request<HiveMeta>('/api/meta')
+/** The company logo for the pack letterhead (404 until one is dropped into the service's data/seed/brand/). */
+export const logoUrl = () => `${HIVE_API}/api/company/logo`
+export const fetchHealth = () => request<HiveHealth>('/api/health')
+export const fetchFeed = () => request<FeedItem[]>('/api/feed')
+export const fetchTenders = () => request<TenderSummary[]>('/api/tenders')
+/** `partial` (the default) answers even before the report/assessment exist. */
+export const fetchTender = (slug: string, partial = true) =>
+  request<TenderDetail>(`/api/tenders/${enc(slug)}${partial ? '?partial=1' : ''}`)
+export const fetchTenderRuns = (slug: string) => request<RunSummary[]>(`/api/tenders/${enc(slug)}/runs`)
+export const fetchRun = (runId: string) => request<RunSummary>(`/api/runs/${enc(runId)}`)
+/** Every persisted event of a run, for an instant replay of a finished one. */
+export const fetchRunEvents = (runId: string, after = 0) =>
+  request<LiveRunEvent[]>(`/api/runs/${enc(runId)}/events.json?after=${after}`)
+export const fetchCompany = () => request<CompanyProfile>('/api/company')
+export const fetchExperience = () => request<Experience>('/api/experience')
+export const fetchGaps = () => request<Gaps>('/api/gaps')
+
+/** 202 → the new run; 409 when a run is already active for the tender. */
+export const startRun = (slug: string) =>
+  request<{ runId: string; tenderId: string }>(`/api/tenders/${enc(slug)}/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+
+/** One or more tender-side files (RFP, corrigenda, GeM sheet, BoQ spreadsheet, Word); the service classifies them. */
+export function uploadTender(files: File | File[], opts: UploadOptions = {}): Promise<UploadResult> {
+  const form = new FormData()
+  for (const f of Array.isArray(files) ? files : [files]) form.append('files', f, f.name)
+  if (opts.slug) form.append('slug', opts.slug)
+  if (opts.platform) form.append('platform', opts.platform)
+  if (opts.url) form.append('url', opts.url)
+  if (opts.title) form.append('title', opts.title)
+  form.append('autorun', String(opts.autorun ?? true))
+  return request<UploadResult>('/api/tenders', { method: 'POST', body: form })
+}
+
+// ── Feedback loop ──────────────────────────────────────────────────────────
+
+const json = (body: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+})
+
+export const fetchQuestions = (slug: string) => request<OpenQuestion[]>(`/api/tenders/${enc(slug)}/questions`)
+export const answerQuestion = (slug: string, questionId: string, answer: AnswerInput) =>
+  request<OpenQuestion>(`/api/tenders/${enc(slug)}/questions/${enc(questionId)}/answer`, json(answer))
+export const postFeedback = (slug: string, feedback: FeedbackInput) =>
+  request<{ id: string; createdAt: string }>(`/api/tenders/${enc(slug)}/feedback`, json(feedback))
+/** 202 → the new reassess run; 409 when a run is already active for the tender. */
+export const reassess = (slug: string) => request<{ runId: string }>(`/api/tenders/${enc(slug)}/reassess`, json({}))
+export const fetchVersions = (slug: string) =>
+  request<AssessmentVersion[]>(`/api/tenders/${enc(slug)}/assessment/versions`)
+export const fetchFacts = (slug: string) => request<CompanyFact[]>(`/api/tenders/${enc(slug)}/facts`)
+/** The stored bytes of an uploaded document (for previews and links). */
+export const fileUrl = (documentId: string) => `${HIVE_API}/api/uploads/${enc(documentId)}/file`
+
+/** A PDF answering an open question (`questionId`) or filling a checklist row (`forKey`). */
+export function uploadDocument(slug: string, file: File, opts: DocumentUploadOptions = {}): Promise<DocumentUploadResult> {
+  const form = new FormData()
+  form.append('file', file, file.name)
+  if (opts.questionId) form.append('questionId', opts.questionId)
+  if (opts.forKey) form.append('forKey', opts.forKey)
+  if (opts.packKey) form.append('packKey', opts.packKey)
+  return request<DocumentUploadResult>(`/api/tenders/${enc(slug)}/uploads`, { method: 'POST', body: form })
+}
+/** One page of a stored upload or vault original as PNG (the pack preview draws attachments page by page). */
+export const pageUrl = (documentId: string, pageNo: number) => `${HIVE_API}/api/uploads/${enc(documentId)}/pages/${pageNo}.png`
+
+// ── Generated bid pack + outcome ───────────────────────────────────────────
+
+/** Renders the bid pack on the service (synchronous; the PDF takes about a second). */
+export const generatePack = (slug: string, formats: PackFormat[] = ['pdf', 'docx']) =>
+  request<PackGenerateResult>(`/api/tenders/${enc(slug)}/pack/generate`, json({ formats }))
+export const fetchPackManifest = (slug: string) => request<PackFiles>(`/api/tenders/${enc(slug)}/pack/manifest`)
+/** The latest generated file (served as an attachment); 404 until one was generated. */
+export const packFileUrl = (slug: string, fmt: PackFormat) => `${HIVE_API}/api/tenders/${enc(slug)}/pack/files/${fmt}`
+/** Records (or replaces) the tender's outcome; Kieth turns it into lessons for similar tenders. */
+export const recordOutcome = (slug: string, outcome: OutcomeInput) =>
+  request<OutcomeResponse>(`/api/tenders/${enc(slug)}/outcome`, json(outcome))
+export const fetchOutcome = (slug: string) => request<OutcomeRecord>(`/api/tenders/${enc(slug)}/outcome`)
+
+const RUN_EVENT_NAMES = ['step', 'log', 'finding', 'done'] as const
+
+/**
+ * Follows a run over server-sent events. The service replays persisted events
+ * first, then streams live ones, and ends the stream after `done` / `error`;
+ * we close the EventSource there so the browser does not reconnect. A dropped
+ * connection mid-run is left to EventSource's own retry, which resumes from
+ * Last-Event-ID. `seq` is the event's sequence number (the SSE `id:`).
+ *
+ * The service's failure event is named `error`, which shares the listener with
+ * EventSource's native connection error: a MessageEvent carrying data is the
+ * server's, anything else is the transport's.
+ */
+export function subscribeRun(
+  runId: string,
+  onEvent: (event: LiveRunEvent, seq: number) => void,
+  onError: (message: string) => void,
+  after = 0,
+): () => void {
+  const es = new EventSource(`${HIVE_API}/api/runs/${enc(runId)}/events${after ? `?after=${after}` : ''}`)
+  let closed = false
+  const close = () => {
+    if (closed) return
+    closed = true
+    es.close()
+  }
+  const handle = (msg: MessageEvent) => {
+    if (closed || typeof msg.data !== 'string' || !msg.data) return
+    let event: LiveRunEvent
+    try {
+      event = JSON.parse(msg.data) as LiveRunEvent
+    } catch {
+      return
+    }
+    onEvent(event, Number(msg.lastEventId) || 0)
+    if (event.kind === 'done' || event.kind === 'error') close()
+  }
+  RUN_EVENT_NAMES.forEach((name) => es.addEventListener(name, handle))
+  es.addEventListener('error', (e: Event) => {
+    if (e instanceof MessageEvent && typeof e.data === 'string' && e.data) {
+      handle(e)
+      return
+    }
+    if (!closed && es.readyState === EventSource.CLOSED) {
+      close()
+      onError(`Lost the event stream from ${HIVE_API}`)
+    }
+  })
+  es.onmessage = handle
+  return close
+}

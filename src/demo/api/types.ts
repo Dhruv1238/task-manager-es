@@ -1,0 +1,324 @@
+import type { Assessment, FeedItem, RfpReport, Verdict } from '../data/types'
+import type { RunEvent } from '../engine/runScript'
+
+// Wire shapes of the hive-intel service (live mode only). Report, assessment,
+// feed and profile payloads are the data/types.ts contracts unchanged; these
+// are the envelopes around them.
+
+export type TenderLifecycle = 'ingested' | 'running' | 'ready' | 'failed'
+export type RunStatus = 'queued' | 'running' | 'done' | 'failed'
+
+export interface RunUsage {
+  input_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  output_tokens: number
+}
+
+export interface RunSummary {
+  id: string
+  tenderId: string
+  /** 'tender' for a pipeline run, 'seed' for the imported gold data. */
+  kind: string
+  status: RunStatus
+  model: string | null
+  usage: RunUsage
+  startedAt: string | null
+  finishedAt: string | null
+  error: string | null
+  promptVersions: Record<string, string>
+  meta: Record<string, unknown>
+}
+
+export interface TenderSummary {
+  id: string
+  slug: string
+  kind: FeedItem['kind']
+  status: TenderLifecycle
+  title: string
+  authority: string | null
+  referenceNo: string | null
+  category: string | null
+  feed: FeedItem
+  verdict: Verdict | null
+  reportVersion: number | null
+  assessmentVersion: number | null
+  docsReady: number
+  docsTotal: number
+  latestRun: RunSummary | null
+  createdAt: string
+  updatedAt: string
+}
+
+/** What `versions` held before the feedback build (a service that predates it may still send it). */
+export interface VersionCounters {
+  report: number | null
+  assessment: number | null
+}
+
+export interface TenderDetail {
+  feed: FeedItem
+  report: RfpReport | null
+  assessment: Assessment | null
+  status: TenderLifecycle
+  gate: GateSummary | null
+  /**
+   * The assessment version list, newest first. A service that predates the
+   * feedback build sends the old counters here instead, so read it through
+   * `assessmentVersions()`; the counters now live in reportVersion /
+   * assessmentVersion.
+   */
+  versions: AssessmentVersion[] | VersionCounters
+  reportVersion?: number | null
+  assessmentVersion?: number | null
+  latestRun: RunSummary | null
+  // Feedback build: absent on a service that predates it.
+  questions?: OpenQuestion[]
+  facts?: CompanyFact[]
+  pack?: ServerPack | null
+  // Bid-pack + outcome build: absent on a service that predates it.
+  outcome?: TenderOutcome | null
+  lessons?: string[]
+  packFiles?: PackFiles | null
+}
+
+// ── Generated bid pack (server-rendered PDF / Word) ────────────────────────
+
+export type PackFormat = 'pdf' | 'docx'
+
+export interface PackManifestEntry {
+  key: string
+  title: string
+  startPage: number
+  endPage: number
+  /** True when the item's own file bytes were embedded (else a cover page only). */
+  attached: boolean
+}
+
+export interface PackPdfFile {
+  documentId: string
+  pages: number
+  bytes: number
+  manifest: PackManifestEntry[]
+}
+
+export interface PackDocxFile {
+  documentId: string
+  bytes: number
+}
+
+/** The answer of POST /pack/generate (only the requested formats are present). */
+export interface PackGenerateResult {
+  generatedAt: string
+  pdf?: PackPdfFile
+  docx?: PackDocxFile
+}
+
+/** GET /pack/manifest, and `packFiles` on the tender detail: the latest generated files.
+ *  `generatedAt` (and both files) are null before anything was generated. */
+export interface PackFiles {
+  generatedAt: string | null
+  pdf: PackPdfFile | null
+  docx: PackDocxFile | null
+}
+
+// ── Outcome + lessons ──────────────────────────────────────────────────────
+
+export type OutcomeResult = 'won' | 'lost' | 'not_submitted'
+
+/** The body of POST /tenders/{id}/outcome. */
+export interface OutcomeInput {
+  result: OutcomeResult
+  reason?: string
+  technicalScore?: number
+  rank?: number
+  ourPrice?: number
+  l1Price?: number
+  evaluatorNotes?: string
+}
+
+export interface TenderOutcome extends OutcomeInput {
+  recordedAt: string
+}
+
+export interface OutcomeResponse {
+  outcome: TenderOutcome
+  /** On a failed lessons call: the lessons kept from an earlier run (possibly none). */
+  lessons: string[]
+  chunksIndexed: number
+  /** Set when Kieth could not draw lessons; the outcome itself was still recorded. */
+  lessonsError?: string
+}
+
+/** GET /tenders/{id}/outcome. */
+export interface OutcomeRecord {
+  outcome: TenderOutcome
+  lessons: string[]
+}
+
+// ── Feedback loop (open questions, uploads, reassess) ──────────────────────
+
+export type QuestionSource = 'ineligibility' | 'condition' | 'checklist'
+export type QuestionKind = 'attach_document' | 'confirm' | 'provide_value'
+export type IfNegative = 'NO-GO' | 'CONDITIONAL GO' | 'none'
+export type QuestionStatus = 'open' | 'answered' | 'dismissed'
+
+export interface Answer {
+  confirmed?: boolean
+  value?: string
+  documentId?: string
+  note?: string
+  at: string
+}
+
+/** The body of POST /tenders/{id}/questions/{qid}/answer. */
+export type AnswerInput = Omit<Answer, 'at'>
+
+export interface OpenQuestion {
+  id: string
+  tenderId: string
+  assessmentId: string
+  source: QuestionSource
+  /** Criterion text (ineligibility), condition text (condition) or document name (checklist). */
+  sourceKey: string
+  kind: QuestionKind
+  docType?: string
+  evidenceKind?: string
+  prompt: string
+  why: string
+  owner: string
+  dueBy?: string
+  ifNegative: IfNegative
+  linkedChecklistDocument?: string
+  status: QuestionStatus
+  answer?: Answer
+  createdAt: string
+  updatedAt: string
+}
+
+export interface VaultFacts {
+  docType: string
+  evidenceKind: string
+  issuer: string
+  issuedOn: string
+  validTill: string
+  subjectName: string
+  nameMatchesCompany: boolean
+  summary: string
+  confidence: 'high' | 'medium' | 'low'
+}
+
+export interface CompanyFact {
+  key: string
+  value: string
+  source: 'answer' | 'upload' | 'manual'
+  validFrom: string
+  validTill?: string
+  tenderId?: string
+  questionId?: string
+}
+
+export interface GateSummary {
+  verdict?: Verdict
+  llmVerdict?: Verdict
+  reasons?: string[]
+  changed?: boolean
+  source?: string
+  [key: string]: unknown
+}
+
+export interface AssessmentVersion {
+  id: string
+  version: number
+  verdict: Verdict
+  gate: GateSummary | null
+  createdAt: string
+  runId: string | null
+  supersedesId: string | null
+  openQuestions: number
+  answeredQuestions: number
+}
+
+/** The bid pack as the service mirrors it from feedback events. */
+export interface ServerPack {
+  order: string[]
+  approved: string[]
+  /** Files uploaded for a checklist document (by document name), or added to the pack on their own (by `up:…` key). */
+  uploads?: Record<string, { documentId: string; vaultDocumentId: string; filename: string; pages?: number }>
+}
+
+export interface DocumentUploadOptions {
+  questionId?: string
+  /** A documentChecklist document name. */
+  forKey?: string
+  /** The `up:…` key of a file added to the pack on its own, so the service embeds it there. */
+  packKey?: string
+}
+
+export interface DocumentUploadResult {
+  documentId: string
+  filename: string
+  pages: number
+  vaultDocumentId: string
+  facts: VaultFacts
+  linkedQuestionId?: string
+  linkedChecklistDocument?: string
+  /** Set when the file was stored but Kieth could not read it; `facts` is then a placeholder. */
+  factsError?: string
+}
+
+/** True for the placeholder facts the service returns when extraction failed. */
+export function factsUnread(facts: VaultFacts | undefined): boolean {
+  return !!facts && facts.docType === 'unknown' && facts.evidenceKind === 'unknown'
+}
+
+export type FeedbackKind = 'approve' | 'unapprove' | 'include' | 'exclude' | 'reorder' | 'note'
+
+export interface FeedbackInput {
+  kind: FeedbackKind
+  targetKey?: string
+  payload?: Record<string, unknown>
+}
+
+export function assessmentVersions(detail: Pick<TenderDetail, 'versions'>): AssessmentVersion[] {
+  return Array.isArray(detail.versions) ? detail.versions : []
+}
+
+export interface HiveMeta {
+  now: string
+  frozenClock: boolean
+  /** True when the service has a company logo file for the pack letterhead (`GET /api/company/logo`). */
+  brandLogo?: boolean
+  models: Record<string, string>
+  promptVersions: Record<string, string>
+  [key: string]: unknown
+}
+
+export interface HiveHealth {
+  ok: boolean
+  [key: string]: unknown
+}
+
+export interface UploadOptions {
+  platform?: FeedItem['source']['platform']
+  title?: string
+  slug?: string
+  url?: string
+  autorun?: boolean
+}
+
+export interface UploadResult {
+  tender: TenderSummary
+  /** The provisional primary document (largest PDF) until the run classifies the files. */
+  documentId: string
+  pages: number
+  documents: { documentId: string; filename: string; pages: number; mime: string }[]
+  runId: string | null
+}
+
+/** The scripted RunEvent union plus the service's terminal failure event. */
+export type LiveRunEvent = RunEvent | { at?: number; kind: 'error'; message: string }
+
+export function isRunActive(run: RunSummary | null | undefined): boolean {
+  return run?.status === 'queued' || run?.status === 'running'
+}

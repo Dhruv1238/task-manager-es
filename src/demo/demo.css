@@ -1,0 +1,127 @@
+/* HIVE tender-intelligence prototype — motion + surface helpers.
+   Everything reads the app's theme tokens so light and dark stay in sync. */
+
+.ti-dotgrid {
+  background-image: radial-gradient(var(--color-line-strong) 1px, transparent 1px);
+  background-size: 26px 26px;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, black 10%, transparent 75%);
+  -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, black 10%, transparent 75%);
+}
+
+.ti-glass {
+  background-color: color-mix(in oklab, var(--color-surface) 78%, transparent);
+  backdrop-filter: blur(16px) saturate(1.2);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+}
+
+.ti-gradient-text {
+  background-image: linear-gradient(in oklab to right, var(--color-brand-from), var(--color-brand-to));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Rotating conic halo behind the AI orb. */
+@keyframes ti-spin {
+  to { transform: rotate(360deg); }
+}
+.ti-orb-halo {
+  background: conic-gradient(
+    from 0deg,
+    var(--color-brand-from),
+    var(--color-brand-to),
+    #38bdf8,
+    var(--color-brand-from)
+  );
+  animation: ti-spin 14s linear infinite;
+}
+.ti-orb-halo.is-working { animation-duration: 3.5s; }
+.ti-orb-bubble { animation: ti-spin 18s linear infinite; }
+.ti-orb-bubble.is-working { animation-duration: 5s; }
+
+/* Soft expanding ring while the AI is working. */
+@keyframes ti-pulse {
+  0%   { box-shadow: 0 0 0 0 var(--color-brand-ring); }
+  70%  { box-shadow: 0 0 0 18px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.ti-pulse { animation: ti-pulse 1.8s ease-out infinite; }
+
+/* Scanning beam that sweeps a panel (document parsing). */
+@keyframes ti-scan {
+  0%   { transform: translateY(-120%); }
+  100% { transform: translateY(220%); }
+}
+.ti-scanline {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  border-radius: inherit;
+}
+.ti-scanline::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 45%;
+  background: linear-gradient(to bottom, transparent, var(--color-brand-soft), transparent);
+  animation: ti-scan 2.2s linear infinite;
+}
+
+/* Shimmer for skeleton surfaces. */
+@keyframes ti-shimmer {
+  to { background-position: -200% 0; }
+}
+.ti-shimmer {
+  background: linear-gradient(90deg, var(--color-fill-2) 25%, var(--color-fill-4) 50%, var(--color-fill-2) 75%);
+  background-size: 200% 100%;
+  animation: ti-shimmer 1.4s linear infinite;
+}
+
+/* Blinking caret for the live log. */
+@keyframes ti-caret {
+  50% { opacity: 0; }
+}
+.ti-caret { animation: ti-caret 1s steps(1) infinite; }
+
+/* Radar sweep for the ingestion panel. */
+@keyframes ti-radar {
+  to { transform: rotate(360deg); }
+}
+.ti-radar-sweep {
+  background: conic-gradient(from 0deg, transparent 0deg, var(--color-brand-soft) 60deg, transparent 90deg);
+  animation: ti-radar 3.2s linear infinite;
+}
+
+/* Thin gradient hairline used under section headers. */
+.ti-hairline {
+  height: 1px;
+  background: linear-gradient(to right, var(--color-brand-edge), transparent 70%);
+}
+
+/* Verdict glow — colour supplied inline via --ti-glow. */
+.ti-glow {
+  box-shadow: 0 0 0 1px var(--ti-glow-border, transparent), 0 18px 60px -18px var(--ti-glow, transparent);
+}
+
+/* Reveal sequence used on the report once an analysis completes. */
+@keyframes ti-rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.ti-rise { animation: ti-rise 520ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ti-orb-halo,
+  .ti-orb-bubble,
+  .ti-pulse,
+  .ti-scanline::after,
+  .ti-shimmer,
+  .ti-caret,
+  .ti-radar-sweep,
+  .ti-rise {
+    animation: none;
+  }
+}

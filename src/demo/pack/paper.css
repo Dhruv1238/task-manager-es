@@ -1,0 +1,165 @@
+/* HIVE bid pack — paper. A4 at 96 dpi (794 x 1123 px). Fixed paper colours on
+   purpose: a document is white in both app themes, like any PDF viewer.
+   Styled after the company's own tender submissions: a letterhead with the
+   logo slot and the company identifiers, plain black-on-white typography, thin
+   rules, no app branding. Kept to blocks and tables so the same markup
+   survives a Word export. */
+
+.tp-page {
+  position: relative;
+  box-sizing: border-box;
+  width: 794px;
+  height: 1123px;
+  overflow: hidden;
+  padding: 72px 68px 84px;
+  background: #ffffff;
+  color: #141414;
+  font-family: Arial, "Helvetica Neue", Helvetica, Inter, sans-serif;
+  font-size: 12.5px;
+  line-height: 1.55;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+.tp-page * { box-sizing: border-box; }
+
+.tp-runner {
+  position: absolute; top: 30px; left: 68px; right: 68px;
+  font-size: 9.5px; letter-spacing: .04em; text-transform: uppercase; color: #6b6b6b;
+  border-bottom: 1px solid #d9d9d9; padding-bottom: 8px;
+}
+.tp-runner-right { float: right; }
+.tp-footer {
+  position: absolute; bottom: 30px; left: 68px; right: 68px;
+  font-size: 9.5px; color: #6b6b6b; border-top: 1px solid #d9d9d9; padding-top: 8px;
+}
+.tp-footer-right { float: right; font-weight: 600; color: #333333; }
+
+.tp-watermark {
+  position: absolute; top: 46%; left: 50%;
+  transform: translate(-50%, -50%) rotate(-28deg);
+  font-size: 128px; font-weight: 800; letter-spacing: .12em;
+  color: rgba(0, 0, 0, .05); pointer-events: none; white-space: nowrap;
+}
+.tp-watermark.is-pending { color: rgba(185, 28, 28, .07); }
+
+/* Document tab — the divider strip that opens every document in the pack. */
+.tp-tab {
+  margin: 0 0 22px; padding: 10px 14px;
+  border: 1px solid #333333; border-left-width: 5px; background: #ffffff;
+}
+.tp-tab-sno { font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #555555; }
+.tp-tab-title { margin-top: 2px; font-size: 15px; font-weight: 700; color: #141414; line-height: 1.3; }
+.tp-tab-meta { margin-top: 3px; font-size: 10.5px; color: #666666; }
+
+/* Letterhead — logo slot, name, former-name note, offices, identifiers. */
+.tp-letterhead { width: 100%; border-collapse: collapse; margin-bottom: 18px; border-bottom: 3px double #141414; }
+.tp-letterhead td { vertical-align: bottom; padding: 0 0 10px; }
+.tp-lh-logo-cell { width: 84px; padding-right: 14px !important; vertical-align: middle !important; }
+.tp-lh-logo { display: block; max-width: 70px; max-height: 56px; }
+.tp-lh-name { font-size: 18px; font-weight: 800; letter-spacing: .01em; color: #141414; }
+.tp-lh-former { font-size: 9.5px; color: #666666; font-style: italic; }
+.tp-lh-addr { font-size: 10px; color: #333333; }
+.tp-lh-ids { text-align: right; font-size: 9.5px; line-height: 1.6; color: #333333; white-space: nowrap; }
+
+.tp-h1 { margin: 0 0 6px; font-size: 20px; font-weight: 800; line-height: 1.25; color: #141414; }
+.tp-h2 { margin: 18px 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: #333333; border-bottom: 1px solid #d9d9d9; padding-bottom: 3px; }
+.tp-p { margin: 0 0 10px; }
+.tp-muted { color: #666666; }
+.tp-small { font-size: 10.5px; }
+.tp-mono { font-family: "Courier New", Consolas, monospace; }
+.tp-right { text-align: right; }
+.tp-center { text-align: center; }
+.tp-strong { font-weight: 700; }
+.tp-ul { margin: 0 0 10px; padding-left: 18px; list-style: disc; }
+.tp-ul li { margin: 0 0 4px; }
+
+.tp-table { width: 100%; border-collapse: collapse; margin: 0 0 12px; font-size: 11px; }
+.tp-table th {
+  text-align: left; font-size: 9.5px; letter-spacing: .06em; text-transform: uppercase;
+  color: #141414; background: #efefef; border: 1px solid #9a9a9a; padding: 6px 8px;
+}
+.tp-table td { border: 1px solid #b5b5b5; padding: 6px 8px; vertical-align: top; }
+.tp-table tr:nth-child(even) td { background: #fafafa; }
+.tp-clamp1, .tp-clamp2 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+.tp-clamp1 { -webkit-line-clamp: 1; }
+.tp-clamp2 { -webkit-line-clamp: 2; }
+
+.tp-kv { width: 100%; border-collapse: collapse; margin: 0 0 12px; font-size: 11.5px; }
+.tp-kv td { border: 1px solid #b5b5b5; padding: 7px 10px; vertical-align: top; }
+.tp-kv td:first-child { width: 36%; background: #f3f3f3; color: #141414; font-weight: 600; }
+
+.tp-sign { width: 100%; border-collapse: collapse; margin-top: 34px; }
+.tp-sign td { vertical-align: bottom; }
+.tp-sign-box { text-align: right; }
+.tp-sign-space { height: 46px; }
+.tp-sign-line { display: inline-block; min-width: 220px; border-top: 1px solid #141414; padding-top: 4px; }
+
+.tp-note {
+  margin: 14px 0 0; padding: 9px 12px; border: 1px dashed #9a9a9a; background: #fafafa;
+  font-size: 10.5px; color: #444444;
+}
+.tp-stamp {
+  display: inline-block; margin-top: 10px; padding: 4px 10px; border: 1.5px solid #333333;
+  color: #333333; font-size: 9.5px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase;
+  transform: rotate(-3deg);
+}
+.tp-yes { color: #1b5e20; font-weight: 700; }
+.tp-warn { color: #8a5a00; font-weight: 700; }
+.tp-no { color: #b00020; font-weight: 700; }
+
+/* Cover — the submission's title sheet, on the letterhead. */
+.tp-cover { padding: 72px 68px 84px; }
+.tp-cover-head { border-bottom: 3px double #141414; padding-bottom: 14px; margin-bottom: 120px; }
+.tp-cover-head .tp-lh-logo { max-width: 110px; max-height: 80px; margin-bottom: 10px; }
+.tp-cover-company { font-size: 20px; font-weight: 800; color: #141414; }
+.tp-cover-addr { font-size: 10.5px; color: #333333; }
+.tp-cover-body { }
+.tp-cover-kicker { font-size: 12px; font-weight: 700; letter-spacing: .3em; text-transform: uppercase; color: #333333; }
+.tp-cover-title { margin: 14px 0 34px; font-size: 24px; font-weight: 800; line-height: 1.3; color: #141414; }
+.tp-cover-label { font-size: 9.5px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: #666666; }
+.tp-cover-value { margin: 3px 0 18px; font-size: 14px; font-weight: 600; color: #141414; }
+.tp-cover-stats { width: 100%; border-collapse: collapse; margin-top: 18px; }
+.tp-cover-stats td { width: 33%; border-top: 2px solid #141414; padding: 10px 0 0; }
+.tp-cover-stat { font-size: 24px; font-weight: 800; color: #141414; }
+
+/* Certificates and cards */
+.tp-cert { margin-top: 6px; padding: 26px 30px; border: 3px double #333333; }
+.tp-cert-title { font-family: Georgia, "Times New Roman", serif; font-size: 22px; text-align: center; color: #141414; margin: 4px 0 2px; }
+.tp-cert-sub { text-align: center; font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: #666666; margin-bottom: 16px; }
+.tp-cert-body { font-family: Georgia, "Times New Roman", serif; font-size: 13.5px; line-height: 1.75; }
+.tp-pan {
+  width: 430px; margin: 18px auto 10px; padding: 18px 22px; border-radius: 14px;
+  background: #e8f1fb; background-image: linear-gradient(135deg, #eaf3ff 0%, #d9e8fb 100%);
+  border: 1px solid #bcd3ef; color: #0b2545;
+}
+.tp-pan-head { font-size: 10px; font-weight: 800; letter-spacing: .12em; }
+.tp-pan-num { margin: 14px 0 6px; font-family: "Courier New", Consolas, monospace; font-size: 26px; font-weight: 800; letter-spacing: .14em; }
+.tp-gst-head { text-align: center; margin-bottom: 14px; }
+.tp-gst-gov { font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #333333; }
+.tp-gst-form { font-size: 18px; font-weight: 800; color: #141414; }
+
+.tp-pending {
+  margin-top: 40px; padding: 36px 32px; border: 2px dashed #d08080; background: #fff7f7; text-align: center;
+}
+.tp-pending-title { font-size: 18px; font-weight: 800; color: #991b1b; }
+.tp-attach-img { display: block; max-width: 100%; max-height: 820px; margin: 0 auto; border: 1px solid #d9d9d9; }
+.tp-attach-obj { width: 100%; height: 860px; border: 1px solid #d9d9d9; }
+.tp-attach-page { position: absolute; top: 46px; left: 0; right: 0; bottom: 56px; width: 100%; height: calc(100% - 102px); object-fit: contain; object-position: top center; }
+
+.tp-more {
+  margin: 0; padding: 7px 12px; font-size: 10.5px; color: #666666; background: #f3f3f3; border-top: 1px solid #d9d9d9;
+}
+
+/* Page break used by the Word export (Word ignores fixed page heights). */
+.tp-break { height: 0; page-break-before: always; break-before: page; }
+
+/* Print: only the bid pack, never the app around it. Scoped by a body class
+   so printing elsewhere in HIVE is untouched. */
+#ti-print-root { display: none; }
+@media print {
+  body.ti-printing > *:not(#ti-print-root) { display: none !important; }
+  body.ti-printing #ti-print-root { display: block; }
+  body.ti-printing { background: #ffffff !important; margin: 0; }
+  #ti-print-root .tp-page { break-after: page; page-break-after: always; }
+  #ti-print-root .tp-break { display: none; }
+}
