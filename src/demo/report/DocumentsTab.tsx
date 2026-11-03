@@ -52,6 +52,7 @@ import { useDemoStore, type UploadMeta } from '../state/store'
 import { useDocumentUpload, usePackActions } from '../live/feedback'
 import { useAuthoring } from '../live/authoring'
 import { PackDownloads } from '../live/PackDownloads'
+import { SubmissionPanel } from '../live/SubmissionPanel'
 import { FactChips } from '../live/Questions'
 import { DraftEditor } from '../live/DraftEditor'
 import { factsUnread } from '../api/types'
@@ -1067,6 +1068,8 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
   const docs = items.filter((i) => i.kind === 'doc')
   const readyCount = docs.filter((d) => READY.includes(rowStatus(d))).length
   const missingCount = docs.filter((d) => d.status === 'missing').length
+  // Live: changes whenever the pack the service would split / check changes (order, approvals, drafts).
+  const packVersion = `${order.length}:${items.filter((i) => i.status === 'approved').length}:${authored?.map((a) => `${a.key}@${a.version}`).join(',') ?? ''}`
 
   const setView = (next: 'list' | 'pack', focus?: string) => {
     setPackFocus(focus ?? null)
@@ -1129,6 +1132,7 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
   return (
     <div>
       {header}
+      {live && <SubmissionPanel slug={id} items={items} order={order} version={packVersion} />}
       {view === 'list' ? (
         <ListView
           items={items}

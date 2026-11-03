@@ -18,6 +18,7 @@ import type {
   PackFormat,
   PackGenerateResult,
   RunSummary,
+  SubmissionChecklist,
   TenderDetail,
   TenderSummary,
   UploadOptions,
@@ -157,6 +158,11 @@ export const generatePack = (slug: string, formats: PackFormat[] = ['pdf', 'docx
 export const fetchPackManifest = (slug: string) => request<PackFiles>(`/api/tenders/${enc(slug)}/pack/manifest`)
 /** The latest generated file (served as an attachment); 404 until one was generated. */
 export const packFileUrl = (slug: string, fmt: PackFormat) => `${HIVE_API}/api/tenders/${enc(slug)}/pack/files/${fmt}`
+
+// ── Pre-submission checklist ───────────────────────────────────────────────
+
+/** What a person must still do to the pack before it goes out (signatures, stamp paper, originals, blanks). */
+export const fetchChecklist = (slug: string) => request<SubmissionChecklist>(`/api/tenders/${enc(slug)}/pack/checklist`)
 /** Records (or replaces) the tender's outcome; Kieth turns it into lessons for similar tenders. */
 export const recordOutcome = (slug: string, outcome: OutcomeInput) =>
   request<OutcomeResponse>(`/api/tenders/${enc(slug)}/outcome`, json(outcome))

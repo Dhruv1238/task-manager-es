@@ -6,6 +6,7 @@ import type {
   OpenQuestion,
   PackFiles,
   ServerPack,
+  SubmissionChecklist,
   TenderOutcome,
   TenderSummary,
   AuthoredDocument,
@@ -30,6 +31,9 @@ export interface TenderExtras {
   packFiles: PackFiles | null
   /** The documents HIVE drafted for the pack (latest version per pack key). */
   documents: AuthoredDocument[]
+  /** The latest built submission covers (portal-sized PDF parts). */
+  /** What is left to do by hand before submitting; null until fetched. */
+  checklist: SubmissionChecklist | null
 }
 
 export const NO_EXTRAS: TenderExtras = {
@@ -42,6 +46,7 @@ export const NO_EXTRAS: TenderExtras = {
   lessons: [],
   packFiles: null,
   documents: [],
+  checklist: null,
 }
 
 /**

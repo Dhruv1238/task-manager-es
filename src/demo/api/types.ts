@@ -82,6 +82,7 @@ export interface TenderDetail {
   packFiles?: PackFiles | null
   // Authoring build: the documents HIVE drafted for the pack.
   documents?: AuthoredDocument[]
+  // Submission-covers build: the split of the pack into portal-sized covers.
 }
 
 // ── Authored documents (drafts HIVE fills for the pack) ────────────────────
@@ -182,6 +183,40 @@ export interface PackFiles {
   generatedAt: string | null
   pdf: PackPdfFile | null
   docx: PackDocxFile | null
+}
+
+// ── Submission covers + checklist ──────────────────────────────────────────
+
+
+/** One upload slot / envelope the pack is split into. `keys` are pack keys (`sys:…` for generated pages). */
+
+/** GET /pack/plan: how the pack divides across the portal's uploads. */
+
+
+/** POST /pack/covers, GET /pack/covers, and `packCovers` on the tender detail. */
+
+export type ChecklistKind =
+  | 'sign_every_page'
+  | 'stamp_paper'
+  | 'notary'
+  | 'physical_original'
+  | 'blank'
+  | 'unembedded'
+    | 'approval'
+  | 'separate'
+
+export interface ChecklistItem {
+  id: string
+  kind: ChecklistKind
+  title: string
+  detail: string
+  keys: string[]
+}
+
+/** GET /pack/checklist: what is left to do by hand before the pack can be submitted. */
+export interface SubmissionChecklist {
+  items: ChecklistItem[]
+  counts: Record<string, number>
 }
 
 // ── Outcome + lessons ──────────────────────────────────────────────────────

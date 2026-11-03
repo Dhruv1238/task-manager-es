@@ -51,6 +51,7 @@ function extrasOf(d: TenderDetail): TenderExtras {
     lessons: Array.isArray(d.lessons) ? d.lessons : [],
     packFiles: d.packFiles && typeof d.packFiles === 'object' && d.packFiles.generatedAt ? d.packFiles : null,
     documents: Array.isArray(d.documents) ? d.documents.filter((x) => x && x.content && x.status !== 'superseded') : [],
+    checklist: null,
   }
 }
 
