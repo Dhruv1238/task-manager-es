@@ -47,7 +47,7 @@ export interface DraftInfo {
 }
 
 // ── Draft page estimate (mirrors hive_intel/authoring/fills.py) ──────────────
-export const LINES_PER_PAGE = 46
+export const LINES_PER_PAGE = 44
 export const FIRST_PAGE_OVERHEAD = 12
 export const CHARS_PER_LINE = 95
 
@@ -62,25 +62,84 @@ export function sectionLines(s: DraftSection): number {
 
 /** Lines a table row takes: its longest cell wrapped at the column width (narrow columns wrap more). */
 export function tableRowLines(row: string[], columns: number): number {
-  const perLine = columns >= 5 ? 28 : 60
+  const perLine = columns >= 5 ? 24 : 56
   return Math.max(2, ...row.map((c) => Math.ceil(c.length / perLine)), 1)
 }
 
-/** Sections per drawn page, greedy by estimated lines (the same split as the service). */
-export function splitSections(sections: DraftSection[], parts: number): DraftSection[][] {
-  if (parts <= 1) return [sections]
+function tablePart(s: DraftSection, rows: string[][], contd: boolean): DraftSection {
+  const t = s.table!
+  return {
+    heading: contd && s.heading ? `${s.heading} (contd.)` : s.heading,
+    paragraphs: contd ? [] : [...s.paragraphs],
+    numbered: contd ? [] : [...s.numbered],
+    fields: contd ? [] : [...s.fields],
+    table: { caption: contd ? '' : t.caption, columns: [...t.columns], rows },
+  }
+}
+
+/**
+ * Sections per drawn page, greedy by estimated lines; a table that does not fit is continued on the
+ * next page row by row. Mirrors `layout_pages` in hive_intel/authoring/fills.py: both renderers must
+ * agree on which page shows what.
+ */
+export function layoutPages(sections: DraftSection[], signatory: boolean): DraftSection[][] {
   const pages: DraftSection[][] = [[]]
   let used = FIRST_PAGE_OVERHEAD
+  const budget = LINES_PER_PAGE
+  const newPage = () => {
+    pages.push([])
+    used = 4
+  }
+  const last = () => pages[pages.length - 1]
   for (const s of sections) {
     const need = sectionLines(s)
-    if (pages[pages.length - 1].length && used + need > LINES_PER_PAGE && pages.length < parts) {
-      pages.push([])
-      used = 4
+    if (used + need <= budget || (!last().length && need <= budget - used)) {
+      last().push(s)
+      used += need
+      continue
     }
-    pages[pages.length - 1].push(s)
-    used += need
+    if (!s.table || !s.table.rows.length) {
+      if (last().length) newPage()
+      last().push(s)
+      used += need
+      continue
+    }
+    const cols = s.table.columns.length
+    const head = sectionLines({ heading: s.heading, paragraphs: s.paragraphs, numbered: s.numbered, fields: s.fields, table: null })
+    if (used + head + 2 + tableRowLines(s.table.rows[0], cols) > budget && last().length) newPage()
+    let rows = [...s.table.rows]
+    let contd = false
+    while (rows.length) {
+      const avail = budget - used - (contd ? 2 : head) - 2 - (s.table.caption && !contd ? 1 : 0)
+      const take: string[][] = []
+      let lines = 0
+      for (const r of rows) {
+        const rl = tableRowLines(r, cols)
+        if (take.length && lines + rl > avail) break
+        take.push(r)
+        lines += rl
+        if (lines > avail) break
+      }
+      const part = tablePart(s, take, contd)
+      last().push(part)
+      rows = rows.slice(take.length)
+      contd = true
+      if (rows.length) newPage()
+      else used += sectionLines(part)
+    }
   }
+  if (signatory && used + 6 > budget) newPage()
+  return pages
+}
+
+/** The page layout trimmed or padded to `parts` pages (the item's page count in the pack). */
+export function splitSections(sections: DraftSection[], parts: number): DraftSection[][] {
+  let pages = layoutPages(sections, false)
   while (pages.length < parts) pages.push([])
+  if (pages.length > parts) {
+    const tail = pages.slice(parts - 1).flat()
+    pages = [...pages.slice(0, parts - 1), tail]
+  }
   return pages
 }
 
