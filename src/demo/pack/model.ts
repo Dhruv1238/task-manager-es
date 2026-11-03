@@ -1,5 +1,5 @@
 import type { CompanyProfile, ComplianceRow, DocumentChecklistRow, Experience, RepositoryDoc, TenderBundle } from '../data/types'
-import type { ServerPack } from '../api/types'
+import type { DraftDocument, DraftSection, ServerPack } from '../api/types'
 import type { PackState, UploadMeta } from '../state/store'
 
 /**
@@ -31,6 +31,57 @@ export interface PackItem {
   /** For a row the pack generates itself: the sys page that stands in for it. */
   generatedBy?: SysId
   pages: number
+  /** Live mode: the document HIVE drafted for this row (rendered by DraftBody). */
+  draft?: DraftInfo
+}
+
+/** What the pack needs to know about an authored document (`DraftInfo` in bidpack/model.py). */
+export interface DraftInfo {
+  key: string
+  typeId: string
+  title: string
+  pages: number
+  approved: boolean
+  version: number
+  content: DraftDocument
+}
+
+// ── Draft page estimate (mirrors hive_intel/authoring/fills.py) ──────────────
+export const LINES_PER_PAGE = 46
+export const FIRST_PAGE_OVERHEAD = 12
+export const CHARS_PER_LINE = 95
+
+export function sectionLines(s: DraftSection): number {
+  let n = s.heading ? 2 : 0
+  for (const p of s.paragraphs) n += Math.max(1, Math.ceil(p.length / CHARS_PER_LINE)) + 1
+  for (const c of s.numbered) n += Math.max(1, Math.ceil(c.length / CHARS_PER_LINE))
+  n += 2 * s.fields.length
+  if (s.table) n += 2 + (s.table.caption ? 1 : 0) + s.table.rows.reduce((acc, r) => acc + tableRowLines(r, s.table!.columns.length), 0)
+  return n
+}
+
+/** Lines a table row takes: its longest cell wrapped at the column width (narrow columns wrap more). */
+export function tableRowLines(row: string[], columns: number): number {
+  const perLine = columns >= 5 ? 28 : 60
+  return Math.max(2, ...row.map((c) => Math.ceil(c.length / perLine)), 1)
+}
+
+/** Sections per drawn page, greedy by estimated lines (the same split as the service). */
+export function splitSections(sections: DraftSection[], parts: number): DraftSection[][] {
+  if (parts <= 1) return [sections]
+  const pages: DraftSection[][] = [[]]
+  let used = FIRST_PAGE_OVERHEAD
+  for (const s of sections) {
+    const need = sectionLines(s)
+    if (pages[pages.length - 1].length && used + need > LINES_PER_PAGE && pages.length < parts) {
+      pages.push([])
+      used = 4
+    }
+    pages[pages.length - 1].push(s)
+    used += need
+  }
+  while (pages.length < parts) pages.push([])
+  return pages
 }
 
 export const EXCLUDE_LABEL: Record<ExcludeReason, string> = {
@@ -129,6 +180,7 @@ export function buildItems(
   repository: RepositoryDoc[],
   pack: PackState | undefined,
   serverUploads?: ServerPack['uploads'],
+  drafts?: Map<string, DraftInfo>,
 ): PackItem[] {
   const approved = new Set(pack?.approved ?? [])
   const uploads = pack?.uploads ?? []
@@ -149,12 +201,15 @@ export function buildItems(
     const { out, generatedBy } = classify(row)
     const repo = row.repositoryId ? repoById.get(row.repositoryId) : undefined
     const upload = attachedFor.get(key) ?? fromServer(row, key)
+    const draft = drafts?.get(key)
     let status: ItemStatus
     if (generatedBy) status = 'generated'
     else if (upload) status = 'attached'
+    else if (draft) status = approved.has(key) || draft.approved ? 'approved' : 'draft'
     else if (row.status === 'Have') status = 'ready'
     else if (row.status === 'Missing' || row.status === 'Expired') status = 'missing'
     else status = approved.has(key) ? 'approved' : 'draft'
+    const drafted = draft && (status === 'draft' || status === 'approved') ? draft : undefined
     return {
       key,
       kind: 'doc',
@@ -170,7 +225,8 @@ export function buildItems(
       upload,
       defaultOut: out,
       generatedBy,
-      pages: rowPages(row, status, repo, bundle, upload),
+      pages: drafted ? Math.max(1, drafted.pages) : rowPages(row, status, repo, bundle, upload),
+      draft: drafted,
     }
   })
 

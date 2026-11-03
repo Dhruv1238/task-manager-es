@@ -80,6 +80,68 @@ export interface TenderDetail {
   outcome?: TenderOutcome | null
   lessons?: string[]
   packFiles?: PackFiles | null
+  // Authoring build: the documents HIVE drafted for the pack.
+  documents?: AuthoredDocument[]
+}
+
+// ── Authored documents (drafts HIVE fills for the pack) ────────────────────
+
+export interface DraftField {
+  label: string
+  value: string
+  source: string
+}
+export interface DraftTable {
+  caption: string
+  columns: string[]
+  rows: string[][]
+}
+export interface DraftSection {
+  heading: string
+  paragraphs: string[]
+  numbered: string[]
+  fields: DraftField[]
+  table: DraftTable | null
+}
+/** `DraftDocument` in hive_intel/schemas/authoring.py; rendered by DraftBody in pack/Pages.tsx. */
+export interface DraftDocument {
+  key: string
+  typeId: string
+  producer: 'attach' | 'fill' | 'draft' | 'human' | 'none'
+  title: string
+  annexure: string
+  kind: string
+  addressee: string
+  subject: string
+  sections: DraftSection[]
+  signatory: boolean
+  onLetterhead: boolean
+  stampPaper: boolean
+  notarised: boolean
+  witnesses: boolean
+  missing: string[]
+  notes: string
+  pages: number
+}
+export interface AuthoredDocument {
+  id: string
+  key: string
+  typeId: string
+  producer: DraftDocument['producer']
+  version: number
+  status: 'draft' | 'approved' | 'superseded'
+  title: string
+  pages: number
+  missing: string[]
+  model: string
+  createdAt: string
+  supersedesId: string | null
+  content: DraftDocument
+}
+export interface DocumentsListing {
+  documents: AuthoredDocument[]
+  fillable: { key: string; typeId: string; name: string; producer: string }[]
+  formats: string[]
 }
 
 // ── Generated bid pack (server-rendered PDF / Word) ────────────────────────

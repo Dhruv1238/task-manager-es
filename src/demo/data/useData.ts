@@ -8,6 +8,7 @@ import type {
   ServerPack,
   TenderOutcome,
   TenderSummary,
+  AuthoredDocument,
 } from '../api/types'
 import type { CompanyProfile, Experience, FeedItem, Gaps, TenderBundle } from './types'
 import { BUNDLES, COMPANY, EXPERIENCE, GAPS, getBundle, getFeedItem } from './index'
@@ -27,6 +28,8 @@ export interface TenderExtras {
   lessons: string[]
   /** The latest server-generated PDF / Word bid pack. */
   packFiles: PackFiles | null
+  /** The documents HIVE drafted for the pack (latest version per pack key). */
+  documents: AuthoredDocument[]
 }
 
 export const NO_EXTRAS: TenderExtras = {
@@ -38,6 +41,7 @@ export const NO_EXTRAS: TenderExtras = {
   outcome: null,
   lessons: [],
   packFiles: null,
+  documents: [],
 }
 
 /**

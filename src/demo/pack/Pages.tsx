@@ -18,6 +18,7 @@ import {
   type PackItem,
   type PageMode,
   attachedPages,
+  splitSections,
 } from './model'
 import { PAGE_H, PAGE_W } from './useScale'
 import { previewUrl } from './uploads'
@@ -983,6 +984,114 @@ function Attached({ item, sno, mode, part, parts }: { item: PackItem; sno: numbe
 
 // ── Router ─────────────────────────────────────────────────────────────────
 
+/**
+ * An authored document (`DraftDocument`): the same DOM as the service's draft.html.j2, the
+ * sections split across the item's pages by the shared line estimate (`splitSections`).
+ */
+function DraftBody({ ctx, item, sno, part, parts }: { ctx: PackCtx; item: PackItem; sno: number; part: number; parts: number }) {
+  const { bundle: b, company: c } = ctx
+  const d = item.draft!.content
+  const pages = splitSections(d.sections, Math.max(1, parts))
+  const sections = pages[part] ?? []
+  const last = part === parts - 1
+  return (
+    <>
+      {part === 0 ? (
+        <>
+          {d.onLetterhead && <Letterhead c={c} logoUrl={ctx.logoUrl} />}
+          <DocTab item={item} sno={sno} />
+          {(d.annexure || d.title !== item.title) && (
+            <p className="tp-h1 tp-draft-title">
+              {d.annexure}
+              {d.annexure && d.title ? ' · ' : ''}
+              {d.title}
+            </p>
+          )}
+          {d.addressee && (
+            <p className="tp-p">
+              To,
+              <br />
+              {d.addressee}
+              <br />
+              <span className="tp-muted">Ref: {b.feed.referenceNo}</span>
+            </p>
+          )}
+          {d.subject && <p className="tp-p tp-strong">Subject: {d.subject}</p>}
+        </>
+      ) : (
+        <p className="tp-h2">
+          {d.title} · continued ({part + 1} of {parts})
+        </p>
+      )}
+      {sections.map((s, i) => (
+        <Fragment key={i}>
+          {s.heading && <p className="tp-h2">{s.heading}</p>}
+          {s.paragraphs.map((para, j) => (
+            <p key={j} className="tp-p">
+              {para}
+            </p>
+          ))}
+          {s.numbered.length > 0 && (
+            <ol className="tp-ol">
+              {s.numbered.map((cl, j) => (
+                <li key={j}>{cl}</li>
+              ))}
+            </ol>
+          )}
+          {s.fields.length > 0 && (
+            <table className="tp-kv">
+              <tbody>
+                {s.fields.map((f, j) => (
+                  <tr key={j}>
+                    <td>{f.label}</td>
+                    <td>{f.value ? f.value : <span className="tp-blank">to be filled</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {s.table && (
+            <>
+              {s.table.caption && <p className="tp-small tp-muted">{s.table.caption}</p>}
+              <table className="tp-table">
+                <thead>
+                  <tr>
+                    {s.table.columns.map((col, j) => (
+                      <th key={j}>{col}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {s.table.rows.length ? (
+                    s.table.rows.map((r, j) => (
+                      <tr key={j}>
+                        {r.map((cell, k) => (
+                          <td key={k}>{cell}</td>
+                        ))}
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan={s.table.columns.length} className="tp-muted">
+                        To be filled
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </>
+          )}
+        </Fragment>
+      ))}
+      {last && d.signatory && <Sign c={c} witnesses={d.witnesses} />}
+      {last && (d.stampPaper || d.notarised) && (
+        <p className="tp-note">To be executed on non-judicial stamp paper{d.notarised ? ' and notarised' : ''}; the original goes with the physical submission.</p>
+      )}
+      {last && d.missing.length > 0 && <p className="tp-note">Blanks to fill before submission: {d.missing.join('; ')}</p>}
+    </>
+  )
+}
+
 function body(item: PackItem, ctx: PackCtx, sno: number, part: number, parts: number, mode: PageMode): ReactNode {
   if (item.sys === 'cover') return <CoverBody ctx={ctx} />
   if (item.sys === 'letter') return <LetterBody ctx={ctx} item={item} sno={sno} />
@@ -990,6 +1099,7 @@ function body(item: PackItem, ctx: PackCtx, sno: number, part: number, parts: nu
   if (item.sys === 'compliance') return <ComplianceBody ctx={ctx} item={item} sno={sno} part={part} parts={parts} />
   if (item.status === 'missing') return <Pending item={item} sno={sno} />
   if (item.status === 'attached') return <Attached item={item} sno={sno} mode={mode} part={part} parts={parts} />
+  if (item.draft && (item.status === 'draft' || item.status === 'approved')) return <DraftBody ctx={ctx} item={item} sno={sno} part={part} parts={parts} />
   if (item.repo) return <VaultCopy ctx={ctx} item={item} sno={sno} />
   const t = item.title
   if (item.row && isDataSheet(item.row)) return <DataSheet ctx={ctx} item={item} sno={sno} part={part} parts={parts} />

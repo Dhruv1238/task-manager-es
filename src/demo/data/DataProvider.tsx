@@ -50,6 +50,7 @@ function extrasOf(d: TenderDetail): TenderExtras {
     outcome: d.outcome && typeof d.outcome === 'object' && d.outcome.result ? d.outcome : null,
     lessons: Array.isArray(d.lessons) ? d.lessons : [],
     packFiles: d.packFiles && typeof d.packFiles === 'object' && d.packFiles.generatedAt ? d.packFiles : null,
+    documents: Array.isArray(d.documents) ? d.documents.filter((x) => x && x.content && x.status !== 'superseded') : [],
   }
 }
 

@@ -24,6 +24,7 @@ import {
   Sparkles,
   Undo2,
   X,
+  LoaderCircle,
 } from 'lucide-react'
 import { logoUrl } from '../api/client'
 import { useData } from '../data/useData'
@@ -40,6 +41,7 @@ import {
   type PackCtx,
   type PackItem,
   type Paged,
+  type DraftInfo,
 } from '../pack/model'
 import { ItemPages } from '../pack/Pages'
 import { downloadWord, packFileName, printPack, settleImages } from '../pack/output'
@@ -48,6 +50,7 @@ import { usePaneScale } from '../pack/useScale'
 import '../pack/paper.css'
 import { useDemoStore, type UploadMeta } from '../state/store'
 import { useDocumentUpload, usePackActions } from '../live/feedback'
+import { useAuthoring } from '../live/authoring'
 import { PackDownloads } from '../live/PackDownloads'
 import { FactChips } from '../live/Questions'
 import { factsUnread } from '../api/types'
@@ -368,6 +371,23 @@ function ListView({
                 )}
                 <ClauseChip refText={item.requiredBy} />
               </div>
+              {live && item.draft && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-fg-subtle">
+                  <Pill tone="brandtone" size="xs">
+                    Drafted by HIVE · v{item.draft.version}
+                  </Pill>
+                  <span>
+                    {item.draft.pages} page{item.draft.pages > 1 ? 's' : ''}
+                    {item.draft.content.missing.length ? ` · ${item.draft.content.missing.length} blank${item.draft.content.missing.length > 1 ? 's' : ''} to fill` : ' · no blanks'}
+                    {item.draft.content.annexure ? ` · ${item.draft.content.annexure}` : ''}
+                  </span>
+                  {item.draft.content.missing.length > 0 && (
+                    <span className="block w-full truncate text-fg-faint" title={item.draft.content.missing.join('; ')}>
+                      {item.draft.content.missing.join('; ')}
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 {status === 'draft' && (
                   <Button
@@ -998,7 +1018,15 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
   const serverPack = live ? getExtras(id)?.pack : undefined
 
   const serverUploads = serverPack?.uploads
-  const items = useMemo(() => buildItems(bundle, company.repository, pack, serverUploads), [bundle, company, pack, serverUploads])
+  const authored = live ? getExtras(id)?.documents : undefined
+  const drafts = useMemo(() => {
+    if (!authored?.length) return undefined
+    return new Map<string, DraftInfo>(
+      authored.map((a) => [a.key, { key: a.key, typeId: a.typeId, title: a.title, pages: a.pages, approved: a.status === 'approved', version: a.version, content: a.content }]),
+    )
+  }, [authored])
+  const items = useMemo(() => buildItems(bundle, company.repository, pack, serverUploads, drafts), [bundle, company, pack, serverUploads, drafts])
+  const authoring = useAuthoring(id)
   const byKey = useMemo(() => new Map(items.map((i) => [i.key, i])), [items])
   const order = useMemo(() => (pack?.order ?? defaultOrder(items)).filter((k) => byKey.has(k)), [pack?.order, items, byKey])
   const { paged, total } = useMemo(() => paginate(order, byKey, bundle), [order, byKey, bundle])
@@ -1067,6 +1095,19 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
           </button>
         ))}
       </div>
+      {live && (
+        <Button
+          size="sm"
+          variant={drafts?.size ? 'secondary' : 'primary'}
+          disabled={authoring.busy}
+          aria-busy={authoring.busy}
+          onClick={() => void authoring.draft({ force: Boolean(drafts?.size) })}
+          title="Kieth reads the RFP's prescribed formats once and fills every document it can from the company facts; nothing is invented, blanks stay blank"
+        >
+          {authoring.busy ? <LoaderCircle size={13} className="animate-spin" /> : <Sparkles size={13} />}
+          {authoring.busy ? 'Drafting…' : drafts?.size ? 'Redraft documents' : 'Draft the documents'}
+        </Button>
+      )}
       {/* Live: the pack rendered by the service, next to the in-browser print / Word copies. */}
       {live && <PackDownloads slug={id} />}
     </div>

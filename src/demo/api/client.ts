@@ -22,6 +22,8 @@ import type {
   TenderSummary,
   UploadOptions,
   UploadResult,
+  AuthoredDocument,
+  DocumentsListing,
 } from './types'
 
 /** A non-2xx answer from the service; `message` carries FastAPI's `detail`. */
@@ -133,6 +135,15 @@ export function uploadDocument(slug: string, file: File, opts: DocumentUploadOpt
 }
 /** One page of a stored upload or vault original as PNG (the pack preview draws attachments page by page). */
 export const pageUrl = (documentId: string, pageNo: number) => `${HIVE_API}/api/uploads/${enc(documentId)}/pages/${pageNo}.png`
+
+// ── Authored documents ─────────────────────────────────────────────────────
+
+export const fetchDocuments = (slug: string) => request<DocumentsListing>(`/api/tenders/${enc(slug)}/documents`)
+/** Starts an authoring run (formats read once with Haiku, every fillable row filled); 409 while another run is active. */
+export const generateDocuments = (slug: string, opts: { keys?: string[]; force?: boolean } = {}) =>
+  request<{ runId: string }>(`/api/tenders/${enc(slug)}/documents/generate`, json({ keys: opts.keys ?? null, force: opts.force ?? false }))
+export const approveDocument = (slug: string, key: string, on = true) =>
+  request<AuthoredDocument>(`/api/tenders/${enc(slug)}/documents/${encodeURIComponent(key)}/approve?on=${on}`, { method: 'POST' })
 
 // ── Generated bid pack + outcome ───────────────────────────────────────────
 
