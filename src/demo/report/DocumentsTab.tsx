@@ -53,6 +53,7 @@ import { useDocumentUpload, usePackActions } from '../live/feedback'
 import { useAuthoring } from '../live/authoring'
 import { PackDownloads } from '../live/PackDownloads'
 import { FactChips } from '../live/Questions'
+import { DraftEditor } from '../live/DraftEditor'
 import { factsUnread } from '../api/types'
 import { Button, Clamp, ClauseChip, Meter, Pill } from '../ui/primitives'
 import type { Tone } from '../ui/tones'
@@ -187,6 +188,7 @@ function ListView({
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string>(() => (docs.find((d) => d.status === 'missing') ?? docs[0])?.key ?? '')
   const fileRef = useRef<HTMLInputElement>(null)
+  const [editingKey, setEditingKey] = useState<string | null>(null)
 
   const matches = (d: PackItem, f: Filter) => {
     const s = rowStatus(d)
@@ -352,7 +354,7 @@ function ListView({
       </div>
 
       {/* Preview */}
-      <div className="min-w-0 lg:sticky lg:top-[7.25rem]">
+      <div className={`min-w-0 ${live && item && editingKey === item.key && item.draft ? '' : 'lg:sticky lg:top-[7.25rem]'}`}>
         {item && previewItem && shownPaged && status ? (
           <div className="flex h-[80vh] min-h-0 flex-col overflow-hidden rounded-2xl border border-line bg-card lg:h-[calc(100vh-8.25rem)]">
             <div className="border-b border-line-subtle px-4 py-3">
@@ -381,6 +383,14 @@ function ListView({
                     {item.draft.content.missing.length ? ` · ${item.draft.content.missing.length} blank${item.draft.content.missing.length > 1 ? 's' : ''} to fill` : ' · no blanks'}
                     {item.draft.content.annexure ? ` · ${item.draft.content.annexure}` : ''}
                   </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    aria-expanded={editingKey === item.key}
+                    onClick={() => setEditingKey((k) => (k === item.key ? null : item.key))}
+                  >
+                    {editingKey === item.key ? 'Close editor' : 'Edit draft'}
+                  </Button>
                   {item.draft.content.missing.length > 0 && (
                     <span className="block w-full truncate text-fg-faint" title={item.draft.content.missing.join('; ')}>
                       {item.draft.content.missing.join('; ')}
@@ -500,6 +510,9 @@ function ListView({
           <div className="rounded-2xl border border-dashed border-line p-10 text-center text-sm text-fg-subtle">
             {visible.length ? 'Pick a document to preview it.' : 'No documents match this filter.'}
           </div>
+        )}
+        {live && item?.draft && editingKey === item.key && (
+          <DraftEditor key={`${item.key}:${item.draft.version}`} slug={id} item={item} onClose={() => setEditingKey(null)} />
         )}
       </div>
       <input

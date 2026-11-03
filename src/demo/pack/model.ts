@@ -1,5 +1,5 @@
 import type { CompanyProfile, ComplianceRow, DocumentChecklistRow, Experience, RepositoryDoc, TenderBundle } from '../data/types'
-import type { DraftDocument, DraftSection, ServerPack } from '../api/types'
+import type { DraftDocument, DraftField, DraftSection, ServerPack } from '../api/types'
 import type { PackState, UploadMeta } from '../state/store'
 
 /**
@@ -77,6 +77,48 @@ function tablePart(s: DraftSection, rows: string[][], contd: boolean): DraftSect
   }
 }
 
+type ProseUnit = { kind: 'p' | 'n' | 'f'; unit: string | DraftField; lines: number }
+
+/**
+ * The part of a prose section that fits in `avail` lines and the remainder (null when it all fits);
+ * [null, s] when not even the first unit fits. Units: paragraphs, then numbered clauses, then fields.
+ * Mirrors `_split_prose` in hive_intel/authoring/fills.py.
+ */
+function splitProse(s: DraftSection, avail: number, contd: boolean): [DraftSection | null, DraftSection | null] {
+  const heading = contd && s.heading ? `${s.heading} (contd.)` : s.heading
+  let lines = heading ? 2 : 0
+  const units: ProseUnit[] = [
+    ...s.paragraphs.map((p): ProseUnit => ({ kind: 'p', unit: p, lines: Math.max(1, Math.ceil(p.length / CHARS_PER_LINE)) + 1 })),
+    ...s.numbered.map((c): ProseUnit => ({ kind: 'n', unit: c, lines: Math.max(1, Math.ceil(c.length / CHARS_PER_LINE)) })),
+    ...s.fields.map((f): ProseUnit => ({ kind: 'f', unit: f, lines: 2 })),
+  ]
+  let taken = 0
+  for (const u of units) {
+    if (lines + u.lines > avail) break
+    lines += u.lines
+    taken += 1
+  }
+  if (taken === 0) return [null, s]
+  const pick = (list: ProseUnit[], kind: ProseUnit['kind']) => list.filter((u) => u.kind === kind).map((u) => u.unit)
+  const head: DraftSection = {
+    heading,
+    paragraphs: pick(units.slice(0, taken), 'p') as string[],
+    numbered: pick(units.slice(0, taken), 'n') as string[],
+    fields: pick(units.slice(0, taken), 'f') as DraftField[],
+    table: null,
+  }
+  if (taken === units.length) return [head, null]
+  const rest = units.slice(taken)
+  const tail: DraftSection = {
+    heading: s.heading,
+    paragraphs: pick(rest, 'p') as string[],
+    numbered: pick(rest, 'n') as string[],
+    fields: pick(rest, 'f') as DraftField[],
+    table: null,
+  }
+  return [head, tail]
+}
+
 /**
  * Sections per drawn page, greedy by estimated lines; a table that does not fit is continued on the
  * next page row by row. Mirrors `layout_pages` in hive_intel/authoring/fills.py: both renderers must
@@ -99,9 +141,27 @@ export function layoutPages(sections: DraftSection[], signatory: boolean): Draft
       continue
     }
     if (!s.table || !s.table.rows.length) {
-      if (last().length) newPage()
-      last().push(s)
-      used += need
+      // prose: continue paragraph by paragraph (then clause by clause, field by field)
+      if (last().length && used + Math.min(need, 6) > budget) newPage()
+      let rest: DraftSection | null = s
+      let first = true
+      while (rest) {
+        const [head, tail] = splitProse(rest, budget - used, !first)
+        if (!head) {
+          if (last().length) {
+            newPage()
+            continue
+          }
+          last().push(rest)
+          used += sectionLines(rest)
+          break
+        }
+        last().push(head)
+        used += sectionLines(head)
+        first = false
+        rest = tail
+        if (rest) newPage()
+      }
       continue
     }
     const cols = s.table.columns.length
