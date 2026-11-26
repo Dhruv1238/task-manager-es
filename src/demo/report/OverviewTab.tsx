@@ -2,6 +2,7 @@ import { ArrowRight, CalendarDays, FileWarning, Flag, Quote, ShieldCheck, Sparkl
 import { submissionDeadline } from '../data'
 import type { SnapshotKey, TenderBundle } from '../data/types'
 import { useData } from '../data/useData'
+import { Categories } from '../live/Categories'
 import { sortQuestions, useTenderExtras } from '../live/feedback'
 import { OutcomeChip } from '../live/Outcome'
 import { VerdictHistory } from '../live/VerdictHistory'
@@ -68,6 +69,7 @@ export default function OverviewTab({ bundle, onGo }: { bundle: TenderBundle; on
   return (
     <div className="space-y-3">
       {live && <VerdictHistory versions={extras.versions} questions={sortQuestions(extras.questions)} onQuestions={() => onGo('eligibility')} />}
+      {live && <Categories key={bundle.feed.id} slug={bundle.feed.id} value={extras.categories} />}
       {/* §1 Executive summary */}
       <Section
         id="s1"

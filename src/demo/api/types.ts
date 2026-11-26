@@ -48,6 +48,68 @@ export interface TenderSummary {
   latestRun: RunSummary | null
   createdAt: string
   updatedAt: string
+  /** Categories build: absent on a service that predates it. */
+  categories?: TenderCategories
+}
+
+// ── Tender categories (a person's input vs Kieth's pick) ───────────────────
+
+/** One of the company's tender categories, as `/api/meta` and `GET /api/categories` list them. */
+export interface CategoryOption {
+  id: string
+  label: string
+}
+
+/**
+ * The two independent takes on a tender's categories. `input` is what a person
+ * tagged (kept for comparison only, never sent to Kieth); `model` is Kieth's
+ * own multi-select read of the report. Either is null until it exists.
+ */
+export interface TenderCategories {
+  input: { categories: string[]; updatedAt: string } | null
+  model: {
+    categories: string[]
+    /** Category id → the one-sentence reason Kieth gave for picking it. */
+    reasons: Record<string, string>
+    model: string | null
+    reportVersion: number | null
+    at: string
+  } | null
+}
+
+const stringList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+
+/** Reads a `categories` payload defensively; an empty side counts as missing, anything unreadable as null. */
+export function normalizeCategories(v: unknown): TenderCategories | null {
+  if (!v || typeof v !== 'object') return null
+  const c = v as { input?: unknown; model?: unknown }
+  let input: TenderCategories['input'] = null
+  if (c.input && typeof c.input === 'object') {
+    const i = c.input as { categories?: unknown; updatedAt?: unknown }
+    const ids = stringList(i.categories)
+    if (ids.length) input = { categories: ids, updatedAt: typeof i.updatedAt === 'string' ? i.updatedAt : '' }
+  }
+  let model: TenderCategories['model'] = null
+  if (c.model && typeof c.model === 'object') {
+    const m = c.model as { categories?: unknown; reasons?: unknown; model?: unknown; reportVersion?: unknown; at?: unknown }
+    const ids = stringList(m.categories)
+    if (ids.length) {
+      const reasons: Record<string, string> = {}
+      if (m.reasons && typeof m.reasons === 'object') {
+        Object.entries(m.reasons as Record<string, unknown>).forEach(([k, r]) => {
+          if (typeof r === 'string' && r.trim()) reasons[k] = r
+        })
+      }
+      model = {
+        categories: ids,
+        reasons,
+        model: typeof m.model === 'string' ? m.model : null,
+        reportVersion: typeof m.reportVersion === 'number' ? m.reportVersion : null,
+        at: typeof m.at === 'string' ? m.at : '',
+      }
+    }
+  }
+  return { input, model }
 }
 
 /** What `versions` held before the feedback build (a service that predates it may still send it). */
@@ -83,6 +145,8 @@ export interface TenderDetail {
   // Authoring build: the documents HIVE drafted for the pack.
   documents?: AuthoredDocument[]
   // Submission-covers build: the split of the pack into portal-sized covers.
+  // Categories build: a person's category input beside Kieth's pick.
+  categories?: TenderCategories
 }
 
 // ── Authored documents (drafts HIVE fills for the pack) ────────────────────
@@ -388,6 +452,8 @@ export interface HiveMeta {
   brandLogo?: boolean
   models: Record<string, string>
   promptVersions: Record<string, string>
+  /** The company's tender categories (categories build; absent on an older service). */
+  categories?: CategoryOption[]
   [key: string]: unknown
 }
 
@@ -402,6 +468,8 @@ export interface UploadOptions {
   slug?: string
   url?: string
   autorun?: boolean
+  /** Category ids a person tagged the tender with (stored for comparison only; Kieth never sees them). */
+  categories?: string[]
 }
 
 export interface UploadResult {

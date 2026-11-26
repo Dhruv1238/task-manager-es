@@ -19,6 +19,7 @@ import type {
   PackGenerateResult,
   RunSummary,
   SubmissionChecklist,
+  TenderCategories,
   TenderDetail,
   TenderSummary,
   UploadOptions,
@@ -101,9 +102,23 @@ export function uploadTender(files: File | File[], opts: UploadOptions = {}): Pr
   if (opts.platform) form.append('platform', opts.platform)
   if (opts.url) form.append('url', opts.url)
   if (opts.title) form.append('title', opts.title)
+  for (const id of opts.categories ?? []) form.append('categories', id)
   form.append('autorun', String(opts.autorun ?? true))
   return request<UploadResult>('/api/tenders', { method: 'POST', body: form })
 }
+
+// ── Categories (a person's input vs Kieth's pick) ──────────────────────────
+
+/** Replaces the person's category input (an empty list clears it); never shown to Kieth. 422 on an unknown id. */
+export const setInputCategories = (slug: string, ids: string[]) =>
+  request<TenderCategories>(`/api/tenders/${enc(slug)}/categories/input`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ categories: ids }),
+  })
+/** Kieth categorises the tender from its report (synchronous, one small call); 409 before a report exists. */
+export const categorizeTender = (slug: string) =>
+  request<TenderCategories>(`/api/tenders/${enc(slug)}/categorize`, { method: 'POST' })
 
 // ── Feedback loop ──────────────────────────────────────────────────────────
 

@@ -10,7 +10,14 @@ import {
   fetchTenders,
 } from '../api/client'
 import { HIVE_API, LIVE } from '../api/config'
-import { assessmentVersions, isRunActive, type TenderDetail, type TenderSummary } from '../api/types'
+import {
+  assessmentVersions,
+  isRunActive,
+  normalizeCategories,
+  type CategoryOption,
+  type TenderDetail,
+  type TenderSummary,
+} from '../api/types'
 import { setDemoNow } from '../lib/clock'
 import { useDemoStore } from '../state/store'
 import AiOrb from '../ui/AiOrb'
@@ -23,6 +30,8 @@ interface Snapshot {
   clockFrozen: boolean
   /** Live: the service has a company logo for the pack letterhead. */
   brandLogo: boolean
+  /** The company's tender categories (empty when the service predates them). */
+  categories: CategoryOption[]
   feed: FeedItem[]
   summaries: TenderSummary[]
   /** slug → bundle, for tenders the service reports as 'ready'. */
@@ -35,6 +44,16 @@ interface Snapshot {
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/** `/api/meta` categories, read defensively: well-formed {id, label} entries only, in the service's order. */
+function categoryOptions(v: unknown): CategoryOption[] {
+  if (!Array.isArray(v)) return []
+  return v.flatMap((c) =>
+    c && typeof c === 'object' && typeof c.id === 'string' && typeof c.label === 'string' && c.id && c.label
+      ? [{ id: c.id, label: c.label }]
+      : [],
+  )
+}
 
 /** The feedback-loop fields of a detail; each is optional so an older service yields empty lists. */
 function extrasOf(d: TenderDetail): TenderExtras {
@@ -52,6 +71,7 @@ function extrasOf(d: TenderDetail): TenderExtras {
     packFiles: d.packFiles && typeof d.packFiles === 'object' && d.packFiles.generatedAt ? d.packFiles : null,
     documents: Array.isArray(d.documents) ? d.documents.filter((x) => x && x.content && x.status !== 'superseded') : [],
     checklist: null,
+    categories: normalizeCategories(d.categories),
   }
 }
 
@@ -107,6 +127,7 @@ async function fetchSnapshot(): Promise<Snapshot> {
     now: new Date(meta.now),
     clockFrozen: Boolean(meta.frozenClock),
     brandLogo: Boolean(meta.brandLogo),
+    categories: categoryOptions(meta.categories),
     feed,
     summaries,
     bundles,
@@ -228,6 +249,7 @@ function LiveDataProvider({ children }: { children: ReactNode }) {
       now: snap?.now ?? STATIC_DATA.now,
       clockFrozen: snap?.clockFrozen ?? false,
       brandLogo: snap?.brandLogo ?? false,
+      categories: snap?.categories ?? [],
       feed,
       bundles,
       getBundle: (id) => (id ? map[id] : undefined),

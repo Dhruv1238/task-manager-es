@@ -42,13 +42,15 @@ export default function UploadTenderDialog({ open, onClose }: { open: boolean; o
 }
 
 function Dialog({ onClose }: { onClose: () => void }) {
-  const { refresh } = useData()
+  const { refresh, categories: options } = useData()
   const navigate = useNavigate()
   const toast = useToast()
   const titleId = useId()
   const [files, setFiles] = useState<File[]>([])
   const [platform, setPlatform] = useState<SourcePlatform>('cppp')
   const [title, setTitle] = useState('')
+  /** Category ids the person tags the tender with; stored for comparison only, never sent to Kieth. */
+  const [picked, setPicked] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -84,6 +86,12 @@ function Dialog({ onClose }: { onClose: () => void }) {
     setFiles(next)
   }
   const remove = (name: string, size: number) => setFiles((fs) => fs.filter((f) => !(f.name === name && f.size === size)))
+  /** Toggles a category, keeping the list in the service's canonical order. */
+  const togglePick = (id: string) =>
+    setPicked((cur) => {
+      const on = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
+      return options.filter((o) => on.includes(o.id)).map((o) => o.id)
+    })
 
   const onDrop = (e: DragEvent<HTMLLabelElement>) => {
     e.preventDefault()
@@ -97,7 +105,12 @@ function Dialog({ onClose }: { onClose: () => void }) {
     setBusy(true)
     setError(null)
     try {
-      const res = await uploadTender(files, { platform, title: title.trim() || undefined, autorun: true })
+      const res = await uploadTender(files, {
+        platform,
+        title: title.trim() || undefined,
+        categories: picked.length ? picked : undefined,
+        autorun: true,
+      })
       await refresh()
       const pages = res.documents.reduce((n, d) => n + d.pages, 0)
       toast(
@@ -236,6 +249,36 @@ function Dialog({ onClose }: { onClose: () => void }) {
           </label>
         </div>
         <div className="mt-1.5 text-[11px] text-fg-faint">{SOURCE_META[platform].description}</div>
+
+        {options.length > 0 && (
+          <fieldset className="mt-4" disabled={busy}>
+            <legend className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-fg-subtle">
+              Category (your call) <span className="normal-case tracking-normal text-fg-faint">· optional, pick any</span>
+            </legend>
+            <div className="flex flex-wrap gap-2">
+              {options.map((o) => {
+                const on = picked.includes(o.id)
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => togglePick(o.id)}
+                    aria-pressed={on}
+                    className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${
+                      on ? 'border-brand-edge bg-brand-soft text-fg' : 'border-line bg-surface text-fg-muted hover:text-fg'
+                    }`}
+                  >
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${on ? 'bg-brand' : 'bg-fg-faint'}`} />
+                    <span className="truncate">{o.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <div className="mt-1.5 text-[11px] text-fg-faint">
+              Stored only to compare with Kieth&apos;s own pick later. Kieth never sees it.
+            </div>
+          </fieldset>
+        )}
 
         {error && (
           <div className="mt-4 flex items-start gap-2 rounded-xl border border-tone-danger-bd bg-tone-danger-bg px-3 py-2.5 text-xs text-tone-danger-fg">

@@ -1,12 +1,14 @@
 import { createContext, useContext } from 'react'
 import type {
   AssessmentVersion,
+  CategoryOption,
   CompanyFact,
   GateSummary,
   OpenQuestion,
   PackFiles,
   ServerPack,
   SubmissionChecklist,
+  TenderCategories,
   TenderOutcome,
   TenderSummary,
   AuthoredDocument,
@@ -34,6 +36,8 @@ export interface TenderExtras {
   /** The latest built submission covers (portal-sized PDF parts). */
   /** What is left to do by hand before submitting; null until fetched. */
   checklist: SubmissionChecklist | null
+  /** A person's category input beside Kieth's pick; null on a service that predates categories. */
+  categories: TenderCategories | null
 }
 
 export const NO_EXTRAS: TenderExtras = {
@@ -47,6 +51,7 @@ export const NO_EXTRAS: TenderExtras = {
   packFiles: null,
   documents: [],
   checklist: null,
+  categories: null,
 }
 
 /**
@@ -62,6 +67,8 @@ export interface DemoData {
   clockFrozen: boolean
   /** Live: the service has a company logo for the pack letterhead (static mode: never). */
   brandLogo: boolean
+  /** Live: the company's tender categories from `/api/meta` ([] in static mode and on an older service). */
+  categories: CategoryOption[]
   feed: FeedItem[]
   /** Tenders with a full report + assessment, in feed order. */
   bundles: TenderBundle[]
@@ -92,6 +99,7 @@ export const STATIC_DATA: DemoData = {
   now: DEMO_NOW,
   clockFrozen: true,
   brandLogo: false,
+  categories: [],
   feed: FEED,
   bundles: BUNDLES,
   getBundle,
