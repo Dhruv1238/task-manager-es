@@ -33,6 +33,7 @@ import LinkedTasksSection from './LinkedTasksSection'
 import StatusMenu from './StatusMenu'
 import TaskAttachmentsSection from './TaskAttachmentsSection'
 import TimeTrackingSection from './TimeTrackingSection'
+import EstimateControl from './EstimateControl'
 import CommentsSection from './CommentsSection'
 import TaskActivitySection from './TaskActivitySection'
 import SubmitForReviewModal from '../workflow/SubmitForReviewModal'
@@ -47,6 +48,17 @@ const PRIORITY_STYLES: Record<TaskPriority, { label: string; cls: string }> = {
   low: { label: 'Low', cls: 'text-fg-muted' },
   medium: { label: 'Medium', cls: 'text-tone-warn-fg' },
   high: { label: 'High', cls: 'text-tone-danger-fg' },
+}
+
+// A control in the task header's action bar, with a small label above it so
+// each one reads as a field you can change.
+function HeaderField({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-[10px] font-medium uppercase tracking-wider text-fg-faint">{label}</span>
+      <div className="flex min-h-7 items-center">{children}</div>
+    </div>
+  )
 }
 
 function formatDate(ts: Timestamp | undefined): string {
@@ -419,14 +431,75 @@ export default function TaskDetailContent({ task }: Props) {
         </nav>
       )}
 
+      {/* Things you can change, together and labelled, so each control reads
+          as a field — before, the estimate chip got lost among the details. */}
+      <div className="flex flex-wrap items-end gap-x-6 gap-y-3 rounded-xl border border-line bg-fill-1 px-4 py-3">
+        <HeaderField label="Status">
+          <StatusMenu
+            value={task.status}
+            onChange={handleStatusChange}
+            disabled={!canEdit}
+            disabledStatuses={isBlocked ? ['done'] : undefined}
+            disabledHint={blockerHint}
+          />
+        </HeaderField>
+        <HeaderField label="Assignee">
+          <AssigneeMenu
+            task={task}
+            users={userById}
+            teams={teamById}
+            onChange={handleAssigneeChange}
+            disabled={!canEdit}
+          />
+        </HeaderField>
+        {/* Not gated by canEdit: anyone viewing the task may estimate it;
+            every change is audited and shows in Activity. */}
+        <HeaderField label="Estimate">
+          <EstimateControl task={task} />
+        </HeaderField>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {canEdit && !editing && (
+            <button
+              type="button"
+              onClick={startEditing}
+              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-fill-2 px-2.5 py-1 text-xs text-fg-muted transition hover:bg-fill-4 hover:text-fg"
+            >
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+              Edit
+            </button>
+          )}
+          {duplicationOn && canAddSubtask && (
+            <button
+              type="button"
+              onClick={() => setDuplicateOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-fill-2 px-2.5 py-1 text-xs text-fg-muted transition hover:bg-fill-4 hover:text-fg"
+            >
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="9" y="9" width="13" height="13" rx="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              Duplicate
+            </button>
+          )}
+          <Link
+            to={`/projects/${task.projectId}/boards`}
+            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-fill-2 px-2.5 py-1 text-xs text-fg-muted transition hover:bg-fill-4 hover:text-fg"
+          >
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="4" width="6" height="16" rx="1" />
+              <rect x="10" y="4" width="6" height="10" rx="1" />
+              <rect x="17" y="4" width="4" height="7" rx="1" />
+            </svg>
+            Board View
+          </Link>
+        </div>
+      </div>
+
+      {/* Read-only details. Priority and due date change through Edit. */}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-        <StatusMenu
-          value={task.status}
-          onChange={handleStatusChange}
-          disabled={!canEdit}
-          disabledStatuses={isBlocked ? ['done'] : undefined}
-          disabledHint={blockerHint}
-        />
         {hierarchyOn && (
           <span
             className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium uppercase tracking-wider ${KIND_STYLES[kind].cls}`}
@@ -439,13 +512,6 @@ export default function TaskDetailContent({ task }: Props) {
             {task.workType}
           </span>
         )}
-        <AssigneeMenu
-          task={task}
-          users={userById}
-          teams={teamById}
-          onChange={handleAssigneeChange}
-          disabled={!canEdit}
-        />
         <span className={`font-medium ${priority.cls}`}>{priority.label} priority</span>
         <span className={overdue ? 'text-tone-danger-fg' : 'text-fg-muted'}>
           {overdue ? 'Overdue · ' : ''}
@@ -461,43 +527,6 @@ export default function TaskDetailContent({ task }: Props) {
           <span className="mx-2 text-fg-faint">·</span>
           {formatDate(task.createdAt)}
         </span>
-        <Link
-          to={`/projects/${task.projectId}/boards`}
-          className="inline-flex items-center gap-1.5 rounded-full border border-line bg-fill-2 px-2 py-0.5 text-xs text-fg-muted transition hover:bg-fill-4 hover:text-fg"
-        >
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="3" y="4" width="6" height="16" rx="1" />
-            <rect x="10" y="4" width="6" height="10" rx="1" />
-            <rect x="17" y="4" width="4" height="7" rx="1" />
-          </svg>
-          Board View
-        </Link>
-        {canEdit && !editing && (
-          <button
-            type="button"
-            onClick={startEditing}
-            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-fill-2 px-2 py-0.5 text-xs text-fg-muted transition hover:bg-fill-4 hover:text-fg"
-          >
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 20h9" />
-              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-            </svg>
-            Edit
-          </button>
-        )}
-        {duplicationOn && canAddSubtask && (
-          <button
-            type="button"
-            onClick={() => setDuplicateOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-fill-2 px-2 py-0.5 text-xs text-fg-muted transition hover:bg-fill-4 hover:text-fg"
-          >
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="9" y="9" width="13" height="13" rx="2" />
-              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-            </svg>
-            Duplicate
-          </button>
-        )}
       </div>
 
       {statusError && (

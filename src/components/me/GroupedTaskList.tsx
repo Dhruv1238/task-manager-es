@@ -1,6 +1,8 @@
 import { Link, useLocation } from 'react-router-dom'
 import type { Timestamp } from 'firebase/firestore'
+import { Hourglass } from 'lucide-react'
 import type { Task, TaskPriority } from '../../types/models'
+import { formatDuration, normalizeEstimate } from '../../lib/duration'
 import { isOverdueTask, type ProjectBucket } from '../../lib/myTasksDerive'
 import { subtaskRatio } from '../../lib/progress'
 import TaskStatusPill from '../tasks/TaskStatusPill'
@@ -38,6 +40,7 @@ function TaskRow({ task, showSubtaskProgress = false }: { task: Task; showSubtas
   // tile can never disagree on what overdue means (terminal is never overdue).
   const overdue = isOverdueTask(task)
   const priority = PRIORITY_STYLES[task.priority]
+  const estimate = normalizeEstimate(task.estimateMinutes)
   const ratio = subtaskRatio(task)
 
   return (
@@ -62,6 +65,12 @@ function TaskRow({ task, showSubtaskProgress = false }: { task: Task; showSubtas
             {overdue ? 'Overdue · ' : ''}
             {formatDate(task.dueDate)}
           </span>
+          {estimate != null && (
+            <span className="inline-flex items-center gap-1 tabular-nums" title="Estimated effort">
+              <Hourglass size={11} aria-hidden />
+              {formatDuration(estimate)}
+            </span>
+          )}
           {showSubtaskProgress && (
             <span className="text-fg-subtle">
               {ratio.done}/{ratio.total}

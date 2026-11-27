@@ -49,6 +49,9 @@ export default function Navbar() {
   // access, with super_admin as the always-pass baseline.
   const canViewMembers = isSuperAdmin || can('members', 'view')
   const canViewReports = isSuperAdmin || can('reports', 'view')
+  const canViewWorkload = isSuperAdmin || can('workload', 'view')
+  // Member Tasks is admitted by either grant (App.tsx) — Workload cards link there.
+  const canViewMemberTasks = canViewReports || canViewWorkload
   // RELEASE(kpi-reports): uncomment with the KPI Reports navbar entries below.
   // const canViewKpiReports = isSuperAdmin || can('kpi_reports', 'view')
   const canViewSettings = isSuperAdmin || can('settings', 'view')
@@ -63,7 +66,8 @@ export default function Navbar() {
     canViewReports && { to: '/admin', end: true, label: 'Admin Analytics' },
     // No `end`: the entry must stay active while a member uid is in the URL
     // (/admin/member-tasks/:uid).
-    canViewReports && { to: '/admin/member-tasks', label: 'Member Tasks' },
+    canViewMemberTasks && { to: '/admin/member-tasks', label: 'Member Tasks' },
+    canViewWorkload && { to: '/admin/workload', label: 'Team Workload' },
     // Flag-gated as well as permission-gated: no point advertising a report
     // that has nothing in it until an admin turns time tracking on.
     canViewReports && timeTrackingOn && { to: '/admin/time', label: 'Time Report' },
@@ -101,7 +105,9 @@ export default function Navbar() {
 
   return (
     <header className="no-print sticky top-0 z-40 border-b border-line bg-surface/85 backdrop-blur-xl">
-      <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+      {/* Edge to edge with the standard page padding — no max-w-7xl cap, so the
+        * bar lines up with full-width pages (Workload Compare) on wide screens. */}
+      <div className="flex h-16 w-full items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         <div className="flex min-w-0 items-center gap-6">
           <Link
             to="/"
@@ -249,9 +255,14 @@ export default function Navbar() {
                   Admin Analytics
                 </NavLink>
               )}
-              {canViewReports && (
+              {canViewMemberTasks && (
                 <NavLink to="/admin/member-tasks" className={mobileLinkCls}>
                   Member Tasks
+                </NavLink>
+              )}
+              {canViewWorkload && (
+                <NavLink to="/admin/workload" className={mobileLinkCls}>
+                  Team Workload
                 </NavLink>
               )}
               {canViewReports && timeTrackingOn && (

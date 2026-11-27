@@ -8,6 +8,7 @@ import {
   composeMinutes,
   formatDateKey,
   formatDuration,
+  normalizeEstimate,
   splitMinutes,
   todayDateKey,
 } from '../../lib/duration'
@@ -64,6 +65,7 @@ export default function TimeTrackingSection({
   )
 
   const total = task.timeSpentMinutes ?? 0
+  const estimate = normalizeEstimate(task.estimateMinutes)
   const draftMinutes = composeMinutes(Number(hours || 0), Number(minutes || 0))
 
   async function handleLog() {
@@ -131,6 +133,17 @@ export default function TimeTrackingSection({
         <span className="text-fg-muted">
           {total > 0 ? `· ${formatDuration(total)} logged` : `(${entries.length})`}
         </span>
+        {/* Logged against expected, once both exist. Over the estimate reads
+            amber: worth a look, not an error. */}
+        {total > 0 && estimate != null && (
+          <span
+            className={`ml-1 normal-case tracking-normal ${
+              total > estimate ? 'text-tone-warn-fg' : 'text-fg-subtle'
+            }`}
+          >
+            of {formatDuration(estimate)} estimated
+          </span>
+        )}
       </h3>
 
       {loading ? (

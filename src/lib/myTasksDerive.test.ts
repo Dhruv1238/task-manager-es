@@ -2,6 +2,9 @@ import { describe, it, expect } from 'vitest'
 import type { Timestamp } from 'firebase/firestore'
 import type { Task } from '../types/models'
 import {
+  completedSinceKey,
+  filterCompleted,
+  finishedAtMs,
   groupByProjectTeam,
   isOverdueTask,
   mergeUniqueById,
@@ -104,6 +107,49 @@ describe('isOverdueTask', () => {
   it('defaults the clock to now', () => {
     expect(isOverdueTask(task({ dueDate: stamp(Date.now() - DAY) }))).toBe(true)
     expect(isOverdueTask(task({ dueDate: stamp(Date.now() + DAY) }))).toBe(false)
+  })
+})
+
+describe('completedSinceKey', () => {
+  it('resolves presets against today, counting today as day one', () => {
+    expect(completedSinceKey('7d', '2026-11-27')).toBe('2026-11-21')
+    expect(completedSinceKey('30d', '2026-11-27')).toBe('2026-10-29')
+    expect(completedSinceKey('month', '2026-11-27')).toBe('2026-11-01')
+    expect(completedSinceKey('all', '2026-11-27')).toBeNull()
+  })
+
+  it('passes a picked day through and treats junk as no limit', () => {
+    expect(completedSinceKey({ since: '2026-08-15' }, '2026-11-27')).toBe('2026-08-15')
+    expect(completedSinceKey({ since: 'nope' }, '2026-11-27')).toBeNull()
+  })
+})
+
+describe('filterCompleted', () => {
+  // Local-time instants, because the window starts at LOCAL midnight.
+  const local = (y: number, m: number, d: number, h = 12) => stamp(new Date(y, m - 1, d, h).getTime())
+  const open = task({ id: 'open' })
+  const doneRecent = task({ id: 'recent', status: 'done', completedAt: local(2026, 11, 25) })
+  const doneOnTheDay = task({ id: 'edge', status: 'done', completedAt: local(2026, 11, 21, 0) })
+  const doneOld = task({ id: 'old', status: 'done', completedAt: local(2026, 9, 1) })
+  const cancelled = task({ id: 'cancelled', status: 'cancelled', updatedAt: local(2026, 11, 26) })
+  const cancelledOld = task({ id: 'cancelledOld', status: 'cancelled', updatedAt: local(2026, 1, 5) })
+  const all = [open, doneRecent, doneOnTheDay, doneOld, cancelled, cancelledOld]
+  const ids = (list: Task[]) => list.map((t) => t.id)
+
+  it('hides all finished work when the toggle is off', () => {
+    expect(ids(filterCompleted(all, false, '2026-11-21'))).toEqual(['open'])
+  })
+
+  it('keeps open work and only what was finished on or after the day', () => {
+    expect(ids(filterCompleted(all, true, '2026-11-21'))).toEqual(['open', 'recent', 'edge', 'cancelled'])
+  })
+
+  it('dates a cancelled task by its last update, as it has no completedAt', () => {
+    expect(finishedAtMs(cancelled)).toBe(new Date(2026, 10, 26, 12).getTime())
+  })
+
+  it('no day means everything', () => {
+    expect(filterCompleted(all, true, null)).toHaveLength(all.length)
   })
 })
 

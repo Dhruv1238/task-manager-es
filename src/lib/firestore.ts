@@ -36,6 +36,7 @@ import {
   statusChangeSnippet,
 } from './taskStatus'
 import { INVERSE_RELATION } from './taskLinks'
+import { MAX_ESTIMATE_MINUTES, normalizeEstimate } from './duration'
 import type {
   DetailsUpdatedEvent,
   FieldUpdatedEvent,
@@ -1526,6 +1527,8 @@ export interface AddTeamTaskInput {
   // Hierarchy: the tier of this top-level item (epic/story/task). Defaults to
   // 'task' when the feature is off or unset. 'subtask' is never created here.
   kind?: TaskKind
+  // Optional effort estimate in whole minutes (see Task.estimateMinutes).
+  estimateMinutes?: number | null
 }
 
 export async function addTeamTask(input: AddTeamTaskInput): Promise<string> {
@@ -1569,6 +1572,9 @@ export async function addTeamTask(input: AddTeamTaskInput): Promise<string> {
     status: 'todo',
     priority: input.priority,
     ...(input.dueDate ? { dueDate: input.dueDate } : {}),
+    ...(normalizeEstimate(input.estimateMinutes) != null
+      ? { estimateMinutes: normalizeEstimate(input.estimateMinutes) }
+      : {}),
     teamName: input.teamName,
     projectTitle: input.projectTitle,
     subtaskCount: 0,
@@ -1715,6 +1721,8 @@ export interface AddSubtaskInput {
   projectTitle: string
   createdBy: string
   actorName: string
+  // Optional effort estimate in whole minutes (see Task.estimateMinutes).
+  estimateMinutes?: number | null
 }
 
 export async function addSubtask(input: AddSubtaskInput): Promise<string> {
@@ -1759,6 +1767,9 @@ export async function addSubtask(input: AddSubtaskInput): Promise<string> {
     status: 'todo',
     priority: input.priority,
     ...(input.dueDate ? { dueDate: input.dueDate } : {}),
+    ...(normalizeEstimate(input.estimateMinutes) != null
+      ? { estimateMinutes: normalizeEstimate(input.estimateMinutes) }
+      : {}),
     teamName: input.teamName,
     projectTitle: input.projectTitle,
     subtaskCount: 0,
@@ -1958,6 +1969,56 @@ export interface SetTaskAssigneeInput {
   assigneeName: string | null
   actorId: string
   actorName: string
+}
+
+export interface SetTaskEstimateInput {
+  taskId: string
+  /** Whole minutes, or null to clear the estimate. */
+  minutes: number | null
+  actorId: string
+  actorName: string
+}
+
+// Set, change or clear a task's effort estimate. Deliberately open to ANYONE
+// who can view the task (a delegator outside the team may know the size of the
+// work best), so every change is audited with who made it and the old and new
+// value — that trail is the accountability, not a permission gate. No bell
+// notification: an estimate change isn't worth interrupting people for.
+export async function setTaskEstimate(input: SetTaskEstimateInput): Promise<void> {
+  const next = input.minutes == null ? null : normalizeEstimate(input.minutes)
+  if (input.minutes != null && next == null) {
+    throw new Error(`An estimate must be between 1 minute and ${MAX_ESTIMATE_MINUTES / 60} hours.`)
+  }
+  const ref = tenantDoc('tasks', input.taskId)
+  const snap = await getDoc(ref)
+  if (!snap.exists()) throw new Error('Task not found')
+  const task = snap.data() as {
+    title?: string
+    projectId?: string
+    teamId?: string
+    estimateMinutes?: number
+  }
+  const prev = normalizeEstimate(task.estimateMinutes)
+  if (prev === next) return
+
+  const batch = writeBatch(db)
+  batch.update(ref, {
+    estimateMinutes: next ?? deleteField(),
+    updatedAt: serverTimestamp(),
+  })
+  recordAuditEvent({
+    actorId: input.actorId,
+    actorName: input.actorName,
+    action: 'task.estimate_changed',
+    targetType: 'task',
+    targetId: input.taskId,
+    ...(task.title ? { targetTitle: task.title } : {}),
+    ...(task.projectId ? { projectId: task.projectId } : {}),
+    ...(task.teamId ? { teamId: task.teamId } : {}),
+    payload: { from: prev, to: next },
+    batch,
+  })
+  await batch.commit()
 }
 
 // Reassign a task (any kind — epic/story/task/subtask ride the same doc shape).
@@ -2935,6 +2996,10 @@ export async function duplicateTask(
     status: 'todo',
     priority: source.priority,
     ...(source.dueDate ? { dueDate: source.dueDate } : {}),
+    // The copy is the same work, so it starts with the same expected effort.
+    ...(normalizeEstimate(source.estimateMinutes) != null
+      ? { estimateMinutes: normalizeEstimate(source.estimateMinutes) }
+      : {}),
     ...(teamName ? { teamName } : {}),
     ...(source.projectTitle ? { projectTitle: source.projectTitle } : {}),
     ...(source.workType ? { workType: source.workType } : {}),

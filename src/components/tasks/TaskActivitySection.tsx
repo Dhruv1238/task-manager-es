@@ -71,6 +71,10 @@ function describeAuditEvent(e: AuditEvent): string {
       return `changed a time entry ${fmtMinutes(p.fromMinutes)} → ${fmtMinutes(p.toMinutes)}`
     case 'task.time_deleted':
       return `removed a time entry (${fmtMinutes(p.minutes)})`
+    case 'task.estimate_changed':
+      if (typeof p.to !== 'number') return 'cleared the estimate'
+      if (typeof p.from !== 'number') return `set the estimate to ${fmtMinutes(p.to)}`
+      return `changed the estimate ${fmtMinutes(p.from)} → ${fmtMinutes(p.to)}`
     case 'task.updated': {
       const parts: string[] = []
       if (p.titleChanged) parts.push('renamed it')

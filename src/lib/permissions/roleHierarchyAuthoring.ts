@@ -28,6 +28,9 @@ function grantsFor(view: boolean, create = false, update = false, del = false): 
   // Credentials (temp-password visibility) is sensitive — never part of the
   // blanket starter grant. Authors enable it per-role in the access matrix.
   out.credentials = noGrant()
+  // Workload Compare exposes everyone's open work side by side — a management
+  // view, so it is opt-in per role rather than part of the lead starter grant.
+  out.workload = noGrant()
   return out
 }
 

@@ -33,6 +33,7 @@ import TaskDetailPage from './pages/TaskDetailPage'
 import TeamDetail from './pages/TeamDetail'
 import TeamOnProject from './pages/TeamOnProject'
 import Teams from './pages/Teams'
+import WorkloadCompare from './pages/WorkloadCompare'
 
 // Sandbox-only surfaces — gated by the build-time literal `__IS_SANDBOX__`
 // so production bundles tree-shake every chunk these would have generated.
@@ -97,12 +98,21 @@ function App() {
               * release switch is the timeTracking feature flag: with the flag
               * off nothing is logged, so the page is inert rather than hidden. */}
             <Route path="/admin/time" element={<TimeReport />} />
-            {/* Member Tasks renders one member's /me page. Two explicit paths
-              * rather than an optional `:uid?` segment — plain routes behave
-              * the same on every router version and cost nothing. The bare
-              * path is the "pick someone" state. */}
+          </Route>
+          {/* Member Tasks renders one member's /me page. Two explicit paths
+            * rather than an optional `:uid?` segment — plain routes behave
+            * the same on every router version and cost nothing. The bare
+            * path is the "pick someone" state. Admitted by Reports OR
+            * Workload Compare: every Workload card links here, so a manager
+            * granted only the workload column must not bounce off it. */}
+          <Route element={<RequireAccess module={['reports', 'workload']} />}>
             <Route path="/admin/member-tasks" element={<MemberTasks />} />
             <Route path="/admin/member-tasks/:uid" element={<MemberTasks />} />
+          </Route>
+          {/* Workload Compare: open work for a chosen set of people, side by
+            * side. Its own module column; the selection lives in the URL. */}
+          <Route element={<RequireAccess module="workload" />}>
+            <Route path="/admin/workload" element={<WorkloadCompare />} />
           </Route>
           {/* KPI Reports + Usage Analytics — pushed but NOT yet released to the
             * client. No nav entry, no permission column; the routes stay live

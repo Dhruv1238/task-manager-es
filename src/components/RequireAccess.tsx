@@ -5,7 +5,8 @@ import { usePermissions } from '../hooks/usePermissions'
 import type { ModuleOp } from '../types/v2'
 
 interface Props {
-  module: string
+  // One module id, or several: the route passes when ANY of them grants `op`.
+  module: string | string[]
   op?: ModuleOp
 }
 
@@ -34,6 +35,7 @@ export default function RequireAccess({ module, op = 'view' }: Props) {
     )
   }
 
-  if (isSuperAdmin || can(module, op)) return <Outlet />
+  const modules = Array.isArray(module) ? module : [module]
+  if (isSuperAdmin || modules.some((m) => can(m, op))) return <Outlet />
   return <Navigate to="/" replace />
 }

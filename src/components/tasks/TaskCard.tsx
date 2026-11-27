@@ -1,8 +1,8 @@
 import { Link, useLocation } from 'react-router-dom'
 import type { Timestamp } from 'firebase/firestore'
-import { Clock } from 'lucide-react'
+import { Clock, Hourglass } from 'lucide-react'
 import { getEffectiveAssignee } from '../../lib/effectiveAssignee'
-import { formatDuration } from '../../lib/duration'
+import { formatDuration, normalizeEstimate } from '../../lib/duration'
 import { useFeature } from '../../contexts/AppConfigContext'
 import { KIND_STYLES, effectiveKind } from '../../lib/taskKind'
 import { isReviewStatus, isTerminal, taskStatusLabel } from '../../lib/taskStatus'
@@ -52,6 +52,7 @@ export default function TaskCard({ task, users, teams, parentTitle }: Props) {
   const assignee = getEffectiveAssignee(task, users, teams)
   const priority = PRIORITY_STYLES[task.priority]
   const due = formatShortDate(task.dueDate)
+  const estimate = normalizeEstimate(task.estimateMinutes)
   const overdue =
     task.dueDate &&
     !isTerminal(task.status) &&
@@ -114,15 +115,31 @@ export default function TaskCard({ task, users, teams, parentTitle }: Props) {
             {due}
           </span>
         )}
-        {/* Not flag-gated: logged time is data, and the counter costs no reads. */}
-        {(task.timeSpentMinutes ?? 0) > 0 && (
+        {/* Not flag-gated: logged time is data, and the counter costs no reads.
+            With an estimate too it reads "1h / 3h 30m" — logged of expected —
+            amber once logged passes the estimate. */}
+        {(task.timeSpentMinutes ?? 0) > 0 ? (
           <span
-            className="inline-flex items-center gap-1 text-fg-subtle"
-            title={`${formatDuration(task.timeSpentMinutes)} logged`}
+            className={`inline-flex items-center gap-1 ${
+              estimate != null && (task.timeSpentMinutes ?? 0) > estimate ? 'text-tone-warn-fg' : 'text-fg-subtle'
+            }`}
+            title={
+              estimate != null
+                ? `${formatDuration(task.timeSpentMinutes)} logged of ${formatDuration(estimate)} estimated`
+                : `${formatDuration(task.timeSpentMinutes)} logged`
+            }
           >
             <Clock size={11} aria-hidden />
             {formatDuration(task.timeSpentMinutes)}
+            {estimate != null && <span className="text-fg-faint">/ {formatDuration(estimate)}</span>}
           </span>
+        ) : (
+          estimate != null && (
+            <span className="inline-flex items-center gap-1 text-fg-subtle" title={`${formatDuration(estimate)} estimated`}>
+              <Hourglass size={11} aria-hidden />
+              {formatDuration(estimate)}
+            </span>
+          )
         )}
       </div>
 

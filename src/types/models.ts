@@ -312,6 +312,11 @@ export interface Task {
   // from the entries. Display-only — the /admin/time report always re-sums the
   // raw entries, so a stale counter is cosmetic. Missing on legacy tasks → 0.
   timeSpentMinutes?: number
+  // Expected effort in whole minutes, set by anyone who can open the task.
+  // Missing = not estimated (there is no zero estimate). Same unit as
+  // timeSpentMinutes so the two compare directly. Written by setTaskEstimate
+  // (audited as task.estimate_changed) and at creation / duplication.
+  estimateMinutes?: number
 
   attachments: Attachment[]
 
@@ -575,6 +580,8 @@ export type AuditAction =
   | 'task.linked'
   | 'task.unlinked'
   | 'task.updated'
+  // Effort estimate set, changed or cleared. payload {from, to}: minutes | null.
+  | 'task.estimate_changed'
   // Time logging (features.timeTracking). The actor is whoever performed the
   // write, which on a correction may be an admin rather than the entry's owner.
   | 'task.time_logged'

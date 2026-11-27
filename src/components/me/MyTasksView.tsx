@@ -5,7 +5,18 @@ import { useMyLedTeamTasks } from '../../hooks/useMyLedTeamTasks'
 import { useMyReviewQueue } from '../../hooks/useMyReviewQueue'
 import { useProjectsAwaitingMyAction } from '../../hooks/useProjectsAwaitingMyAction'
 import { useAllProjects } from '../../hooks/useAllProjects'
-import { groupByProjectTeam, isOverdueTask, mergeUniqueById } from '../../lib/myTasksDerive'
+import {
+  DEFAULT_COMPLETED_RANGE,
+  completedSinceKey,
+  filterCompleted,
+  groupByProjectTeam,
+  isOnSubmittedProject,
+  isOverdueTask,
+  mergeUniqueById,
+  type CompletedRange,
+} from '../../lib/myTasksDerive'
+import { formatDateKey } from '../../lib/duration'
+import CompletedSinceControl from './CompletedSinceControl'
 import { isComplete, isTerminal } from '../../lib/taskStatus'
 import MyTimeSection from '../tasks/MyTimeSection'
 import TaskDrillDownPanel from '../charts/TaskDrillDownPanel'
@@ -62,6 +73,11 @@ export default function MyTasksView({
     useProjectsAwaitingMyAction(profile)
 
   const [showCompleted, setShowCompleted] = useState(false)
+  // How far back "Show completed" reaches. Asked the moment the toggle goes on
+  // (CompletedSinceControl), defaulting to the last 7 days rather than a
+  // person's entire finished history.
+  const [completedRange, setCompletedRange] = useState<CompletedRange>(DEFAULT_COMPLETED_RANGE)
+  const sinceKey = completedSinceKey(completedRange)
   const [showSubmitted, setShowSubmitted] = useState(false)
   const [pendingOpen, setPendingOpen] = useState(true)
   const [mineOpen, setMineOpen] = useState(true)
@@ -84,24 +100,31 @@ export default function MyTasksView({
   // the header stats agree on what's visible.
   const visibleMine = useMemo(
     () =>
-      showSubmitted ? myTasks : myTasks.filter((t) => statusById.get(t.projectId) !== 'submitted'),
+      showSubmitted ? myTasks : myTasks.filter((t) => !isOnSubmittedProject(t, statusById)),
     [myTasks, showSubmitted, statusById],
   )
   const visibleLed = useMemo(
     () =>
-      showSubmitted ? ledTasks : ledTasks.filter((t) => statusById.get(t.projectId) !== 'submitted'),
+      showSubmitted ? ledTasks : ledTasks.filter((t) => !isOnSubmittedProject(t, statusById)),
     [ledTasks, showSubmitted, statusById],
   )
 
-  // "Show completed" reveals all finished work — cancelled is off your plate
-  // just like done, so it hides/reveals with the same toggle.
+  // "Show completed" reveals finished work from the chosen day onwards —
+  // cancelled is off your plate just like done, so it hides/reveals with the
+  // same toggle and the same window.
   const filteredMine = useMemo(
-    () => (showCompleted ? visibleMine : visibleMine.filter((t) => !isTerminal(t.status))),
-    [visibleMine, showCompleted],
+    () => filterCompleted(visibleMine, showCompleted, sinceKey),
+    [visibleMine, showCompleted, sinceKey],
   )
   const filteredLed = useMemo(
-    () => (showCompleted ? visibleLed : visibleLed.filter((t) => !isTerminal(t.status))),
-    [visibleLed, showCompleted],
+    () => filterCompleted(visibleLed, showCompleted, sinceKey),
+    [visibleLed, showCompleted, sinceKey],
+  )
+  // Finished tasks the two lists are showing, each counted once — the number
+  // the control reports back so the effect of a date change is immediate.
+  const finishedShown = useMemo(
+    () => mergeUniqueById(filteredMine, filteredLed).filter((t) => isTerminal(t.status)).length,
+    [filteredMine, filteredLed],
   )
 
   const groupedMine = useMemo(() => groupByProjectTeam(filteredMine), [filteredMine])
@@ -138,6 +161,15 @@ export default function MyTasksView({
   // memoised ONCE because building it inline in JSX would hand every chart a
   // fresh array on every keystroke and bust all of their memos.
   const allTasks = useMemo(() => mergeUniqueById(myTasks, ledTasks), [myTasks, ledTasks])
+  // The breakdown charts follow "Show completed", so they follow its window
+  // too — otherwise the donut would count years of finished work beside a list
+  // showing last week's. With the toggle off the charts drop finished work
+  // themselves, so the full set is passed through untouched.
+  const breakdownTasks = useMemo(
+    () => (showCompleted ? filterCompleted(allTasks, true, sinceKey) : allTasks),
+    [allTasks, showCompleted, sinceKey],
+  )
+  const sinceLabel = showCompleted && sinceKey ? formatDateKey(sinceKey) : null
 
   // Live docs by id, so a status changed inside the task modal stacked on the
   // panel shows fresh while panel MEMBERSHIP stays the clicked snapshot.
@@ -231,6 +263,18 @@ export default function MyTasksView({
         </div>
       </div>
 
+      {/* The follow-up question to "Show completed": since when? Appears right
+          under the toggle that raised it and goes away with it. */}
+      {showCompleted && (
+        <div className="-mt-4 mb-8 flex sm:justify-end">
+          <CompletedSinceControl
+            value={completedRange}
+            onChange={setCompletedRange}
+            shownCount={finishedShown}
+          />
+        </div>
+      )}
+
       <StatTiles tiles={tiles} />
 
       {/* items-start (plus lg:self-start on the aside) is load-bearing: a
@@ -276,7 +320,13 @@ export default function MyTasksView({
                     ? copy.assignedEmptyHint
                     : !showSubmitted && visibleMine.length < myTasks.length
                       ? copy.assignedEmptyHidden
-                      : copy.assignedEmptyToggle}
+                      : showCompleted
+                        ? // The toggle is already on, so "turn it on" would be
+                          // wrong advice — the window is what is hiding things.
+                          sinceLabel
+                          ? `Nothing was finished since ${sinceLabel}. Pick an earlier date or All time above.`
+                          : 'No finished tasks to show.'
+                        : copy.assignedEmptyToggle}
                 </p>
               </>
             }
@@ -306,7 +356,15 @@ export default function MyTasksView({
               allTasks={allTasks}
               myTasks={myTasks}
               statusTitle={copy.statusTitle}
-              statusSubtitle={showCompleted ? copy.statusSubtitleAll : copy.statusSubtitleOpen}
+              breakdownTasks={breakdownTasks}
+              completedSinceLabel={sinceLabel}
+              statusSubtitle={
+                !showCompleted
+                  ? copy.statusSubtitleOpen
+                  : sinceLabel
+                    ? `Open tasks, plus work finished since ${sinceLabel}`
+                    : copy.statusSubtitleAll
+              }
               includeCompleted={showCompleted}
               onSelect={setDrill}
             />

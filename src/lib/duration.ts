@@ -38,6 +38,19 @@ export function formatDuration(total: number | null | undefined): string {
   return `${hours}h ${minutes}m`
 }
 
+/** Largest effort estimate accepted: 999 hours. */
+export const MAX_ESTIMATE_MINUTES = 999 * MINUTES_PER_HOUR
+
+/**
+ * A usable estimate, or null for "not estimated". Whole minutes from 1 to
+ * MAX_ESTIMATE_MINUTES; anything else (0, negative, NaN, a float) is not one.
+ */
+export function normalizeEstimate(minutes: number | null | undefined): number | null {
+  if (typeof minutes !== 'number' || !Number.isFinite(minutes)) return null
+  const m = Math.round(minutes)
+  return m >= 1 && m <= MAX_ESTIMATE_MINUTES ? m : null
+}
+
 /** Local calendar day of `date` as 'YYYY-MM-DD'. */
 export function toDateKey(date: Date): string {
   const y = date.getFullYear()

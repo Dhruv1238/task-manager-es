@@ -545,7 +545,11 @@ async function seedSampleProjects(ctx: RichSeedContext): Promise<void> {
     )
   }
 
-  for (const t of tasks) {
+  // Demo effort estimates, cycled so most tasks carry one and a few don't —
+  // Team Workload then shows both the hours and the "not estimated" prompt.
+  const DEMO_ESTIMATES: (number | null)[] = [120, 240, 60, null, 480, 30, 180, null]
+  for (const [i, t] of tasks.entries()) {
+    const estimate = DEMO_ESTIMATES[i % DEMO_ESTIMATES.length]
     const taskRef = tenantDoc('tasks', cryptoRandomId())
     const createdAt = Timestamp.fromMillis(Date.now() - t.createdDaysAgo * 86_400_000)
     const dueDate = Timestamp.fromMillis(Date.now() + t.dueInDays * 86_400_000)
@@ -560,6 +564,7 @@ async function seedSampleProjects(ctx: RichSeedContext): Promise<void> {
       status: t.status,
       priority: t.priority,
       dueDate,
+      ...(estimate != null ? { estimateMinutes: estimate } : {}),
       teamName: specialistTeam!.name,
       projectTitle: t.projectTitle,
       subtaskCount: 0,

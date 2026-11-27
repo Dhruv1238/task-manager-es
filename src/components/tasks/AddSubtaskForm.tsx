@@ -8,6 +8,8 @@ import { useAuth } from '../../contexts/AuthContext'
 import { useFeature } from '../../contexts/AppConfigContext'
 import { addSubtask } from '../../lib/firestore'
 import { addChildLabel, effectiveKind } from '../../lib/taskKind'
+import EstimateFields from './EstimateFields'
+import { EMPTY_ESTIMATE, draftError, draftToMinutes, type EstimateDraft } from '../../lib/estimateDraft'
 import type { Task, TaskPriority, Team, User } from '../../types/models'
 
 interface Props {
@@ -38,6 +40,7 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
   const [assigneeId, setAssigneeId] = useState<string | null>(null)
   const [priority, setPriority] = useState<TaskPriority>('medium')
   const [dueDate, setDueDate] = useState('')
+  const [estimate, setEstimate] = useState<EstimateDraft>(EMPTY_ESTIMATE)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -55,6 +58,7 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
     setAssigneeId(null)
     setPriority('medium')
     setDueDate('')
+    setEstimate(EMPTY_ESTIMATE)
     setError(null)
     setSubmitting(false)
   }
@@ -89,6 +93,11 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
       setError('Selected user not found.')
       return
     }
+    const estimateProblem = draftError(estimate)
+    if (estimateProblem) {
+      setError(`Estimate: ${estimateProblem}`)
+      return
+    }
     setError(null)
     setSubmitting(true)
     try {
@@ -105,6 +114,7 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
         description: description.trim() || undefined,
         priority,
         dueDate: dueDate ? Timestamp.fromDate(new Date(dueDate)) : undefined,
+        estimateMinutes: draftToMinutes(estimate),
         assigneeId: assignee.uid,
         assigneeName: assignee.displayName,
         createdBy: user.uid,
@@ -202,6 +212,13 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
                 </button>
               )
             })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <label htmlFor="subtask-estimate-hours" className="text-xs text-fg-subtle">
+              Estimate (optional)
+            </label>
+            <EstimateFields idPrefix="subtask-estimate" value={estimate} onChange={setEstimate} disabled={submitting} />
           </div>
 
           <textarea
