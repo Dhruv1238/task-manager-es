@@ -15,3 +15,4 @@ initializeApp()
 
 export { createProjectFromSales } from './create-project-from-sales'
 export { updateMemberProfile } from './update-member-profile'
+export { createMember } from './create-member'

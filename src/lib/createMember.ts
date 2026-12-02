@@ -1,14 +1,11 @@
-import { initializeApp, deleteApp } from 'firebase/app'
-import { getAuth, createUserWithEmailAndPassword } from 'firebase/auth'
-import {  serverTimestamp, writeBatch } from 'firebase/firestore'
-import { db, firebaseConfig } from './firebase'
-import { tenantDoc, recordAuditEvent, deriveGlobalRole } from './firestore'
-import { getRolesSnapshot } from '../contexts/AppConfigContext'
+import { getFunctions, httpsCallable } from 'firebase/functions'
+import { app } from './firebase'
 
 export interface CreateMemberResult {
   uid: string
   email: string
-  tempPassword: string
+  tempPassword: string | null
+  reusedAccount: boolean
 }
 
 export function generateTempPassword(): string {
@@ -18,52 +15,18 @@ export function generateTempPassword(): string {
   )
 }
 
-// Creates an Auth account via a secondary Firebase app so the admin's own session isn't hijacked.
-// See TASK_MANAGEMENT_MVP.md §13.2.
 export async function createMember(
   email: string,
   displayName: string,
   tempPassword: string,
-  adminUid: string,
-  adminName: string,
-  // Configured hierarchy roles to assign on creation (the caller defaults this
-  // to the most basic role). The platform tier (globalRole) is derived from them.
+  _adminUid: string,
+  _adminName: string,
   roleIds: string[] = [],
 ): Promise<CreateMemberResult> {
-  const globalRole = deriveGlobalRole(roleIds, getRolesSnapshot())
-  const secondary = initializeApp(firebaseConfig, `Secondary-${Date.now()}`)
-  try {
-    const secondaryAuth = getAuth(secondary)
-    const cred = await createUserWithEmailAndPassword(secondaryAuth, email, tempPassword)
-
-    const batch = writeBatch(db)
-    batch.set(tenantDoc('users', cred.user.uid), {
-      uid: cred.user.uid,
-      email,
-      displayName,
-      displayNameLower: displayName.trim().toLowerCase(),
-      globalRole,
-      roleIds,
-      teamIds: [],
-      tempPassword,
-      createdBy: adminUid,
-      createdAt: serverTimestamp(),
-    })
-    recordAuditEvent({
-      actorId: adminUid,
-      actorName: adminName,
-      action: 'user.created',
-      targetType: 'user',
-      targetId: cred.user.uid,
-      targetTitle: displayName,
-      payload: { email, globalRole, roleIds },
-      batch,
-    })
-    await batch.commit()
-
-    await secondaryAuth.signOut()
-    return { uid: cred.user.uid, email, tempPassword }
-  } finally {
-    await deleteApp(secondary)
-  }
+  const call = httpsCallable<
+    { email: string; displayName: string; tempPassword: string; roleIds: string[] },
+    CreateMemberResult
+  >(getFunctions(app), 'createMember')
+  const result = await call({ email, displayName, tempPassword, roleIds })
+  return result.data
 }
