@@ -166,15 +166,28 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
           />
 
           {crossTeamOn && (
-            <TeamPicker
-              value={teamId}
-              onChange={(next) => {
-                setTeamId(next)
-                // Reset assignee — the previous pick may not belong to the new team.
-                setAssigneeId(null)
-              }}
-              placeholder="Search teams…"
-            />
+            <div className="space-y-1.5">
+              <TeamPicker
+                value={teamId}
+                onChange={(next) => {
+                  setTeamId(next)
+                  // Reset assignee — the previous pick may not belong to the new team.
+                  setAssigneeId(null)
+                }}
+                placeholder="Search teams…"
+              />
+              {selectedTeam?.status === 'deactivated' && (
+                <p className="text-xs text-tone-warn-fg">
+                  This team is inactive. Choose an active team to add a subtask.
+                </p>
+              )}
+            </div>
+          )}
+
+          {!crossTeamOn && selectedTeam?.status === 'deactivated' && (
+            <p className="text-xs text-tone-warn-fg">
+              This team is inactive, so new subtasks cannot be added to it.
+            </p>
           )}
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -249,7 +262,7 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
             </button>
             <button
               type="submit"
-              disabled={submitting || !title.trim() || !assigneeId || !teamId}
+              disabled={submitting || !title.trim() || !assigneeId || !teamId || selectedTeam?.status === 'deactivated'}
               className="rounded-lg bg-brand-gradient px-4 py-2 text-xs font-medium text-white shadow-lg shadow-purple-900/30 transition hover-brand-gradient disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting ? (

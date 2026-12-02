@@ -117,6 +117,10 @@ export default function NewTaskModal({
       setError('Selected team not found.')
       return
     }
+    if (team.status === 'deactivated') {
+      setError('This team is deactivated. Choose an active team to create a task.')
+      return
+    }
     const estimateProblem = draftError(estimate)
     if (estimateProblem) {
       setError(`Estimate: ${estimateProblem}`)
@@ -153,7 +157,7 @@ export default function NewTaskModal({
 
   const inputCls =
     'w-full rounded-lg border border-line bg-fill-2 px-4 py-3 text-fg placeholder:text-fg-faint outline-none transition focus:border-brand-edge focus:bg-fill-3 focus:ring-2 focus:ring-brand-ring'
-  const canSubmit = !!title.trim() && !!teamId && !submitting
+  const canSubmit = !!title.trim() && !!teamId && selectedTeam?.status !== 'deactivated' && !submitting
 
   const description2 = initialTeamName
     ? `Adding a task to ${initialTeamName}.`
@@ -248,6 +252,11 @@ export default function NewTaskModal({
               }}
               placeholder="Search teams…"
             />
+            {selectedTeam?.status === 'deactivated' && (
+              <p className="text-xs text-tone-warn-fg">
+                This team is inactive. Choose an active team to create a task.
+              </p>
+            )}
           </div>
 
           <div className="space-y-1.5">

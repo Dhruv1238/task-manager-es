@@ -104,6 +104,11 @@ export interface Team {
   id: string
   name: string
   description?: string
+  // Missing means active for teams created before status tracking was added.
+  status?: 'active' | 'deactivated'
+  deactivatedAt?: Timestamp
+  deactivatedBy?: string
+  reactivatedAt?: Timestamp
   leadId: string
   memberIds: string[]
   projectIds: string[]
@@ -590,6 +595,7 @@ export type AuditAction =
   // Admin-sensitive
   | 'user.created'
   | 'user.role_changed'
+  | 'user.profile_updated'
   // Phase 3.6: explicit hierarchy-role assignment changed.
   | 'user.roles_changed'
   // Account activation state changed via the Members page.
@@ -599,6 +605,8 @@ export type AuditAction =
   | 'team.member_added'
   | 'team.member_removed'
   | 'team.lead_changed'
+  | 'team.deactivated'
+  | 'team.reactivated'
   // Org-structure (phase 1)
   | 'org_structure.setup_completed'
   | 'org_structure.updated'
