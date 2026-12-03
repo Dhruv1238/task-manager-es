@@ -58,7 +58,7 @@ export default function AssigneeMenu({ task, users, teams, onChange, disabled = 
     if (task.assigneeId) ids.add(task.assigneeId)
     return Array.from(ids)
       .map((uid) => users.get(uid))
-      .filter((u): u is User => Boolean(u))
+      .filter((u): u is User => Boolean(u) && u.status !== 'deactivated')
       .sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''))
   }, [team, task.assigneeId, users])
 
