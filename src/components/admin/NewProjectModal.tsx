@@ -227,7 +227,14 @@ export default function NewProjectModal({ open, onClose }: Props) {
       let attachments: Attachment[] | undefined
       if (files.length > 0) {
         setUploadStatus(`Uploading ${files.length} file${files.length === 1 ? '' : 's'}…`)
-        const results = await Promise.all(files.map((f) => uploadAsset(f)))
+        // One failure stops the other files' uploads instead of leaving them running unseen.
+        const batch = new AbortController()
+        const results = await Promise.all(files.map((f) => uploadAsset(f, 'any', { signal: batch.signal }))).catch(
+          (err) => {
+            batch.abort()
+            throw err
+          },
+        )
         attachments = results.map((r) => ({
           id: crypto.randomUUID(),
           name: r.fileName,

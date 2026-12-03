@@ -97,7 +97,14 @@ export default function MessageComposer({ onSend, disabled }: Props) {
     setError(null)
     setUploading(true)
     try {
-      const uploaded = await Promise.all(files.map((f) => uploadAsset(f, 'chat')))
+      // One failure stops the other files' uploads instead of leaving them running unseen.
+      const batch = new AbortController()
+      const uploaded = await Promise.all(files.map((f) => uploadAsset(f, 'chat', { signal: batch.signal }))).catch(
+        (err) => {
+          batch.abort()
+          throw err
+        },
+      )
       const next: ChatAttachment[] = uploaded.map((r) => ({
         url: r.url,
         name: r.fileName,

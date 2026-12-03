@@ -197,6 +197,13 @@ Headers:
 Body: multipart/form-data with a single field `file`
 ```
 
+> **Superseded 2026-12-03.** Uploads now use the service's presigned flow so files up to 2 GB go straight from the
+> browser to S3: `POST <host>/api/v1/assets/clm/presigned-upload/initiate` → `PUT` each part to its S3 URL (no
+> headers) → `POST …/complete`, which returns the same `data` shape as §5.3. The host is taken from
+> `VITE_ASSET_UPLOAD_URL` (override: `VITE_ASSET_PRESIGNED_UPLOAD_URL`). The single request above is kept only as a
+> fallback for files up to 100 MB while the new flow is not yet reachable from a site (endpoints not on the host, or
+> the bucket's CORS rule missing). See `src/lib/uploadAsset.ts`.
+
 ### 5.2 Tenant code
 
 Use a **single constant for the entire app**: `taskflow`.
