@@ -10,10 +10,12 @@ import { Pill } from './ui/primitives'
 import { useToast } from './ui/useToast'
 import { DEMO_BASE } from './routes'
 
-const NAV = [
+/** `liveOnly` entries are hidden in the static walkthrough (they need the hive-intel service). */
+const NAV: { to: string; label: string; end: boolean; liveOnly?: boolean }[] = [
   { to: DEMO_BASE, label: 'Command Center', end: true },
   { to: `${DEMO_BASE}/pipeline`, label: 'Pipeline', end: false },
   { to: `${DEMO_BASE}/vault`, label: 'Document Vault', end: false },
+  { to: `${DEMO_BASE}/archive`, label: 'Archive', end: false, liveOnly: true },
 ]
 
 const linkCls = ({ isActive }: { isActive: boolean }) =>
@@ -73,6 +75,7 @@ function ResetButton() {
 
 export default function DemoShell({ children }: { children: ReactNode }) {
   const { live, now, clockFrozen, loaded } = useData()
+  const nav = NAV.filter((n) => live || !n.liveOnly)
   const clock = now.toLocaleString('en-IN', {
     weekday: 'short',
     day: 'numeric',
@@ -103,7 +106,7 @@ export default function DemoShell({ children }: { children: ReactNode }) {
               </Pill>
             </Link>
             <nav className="ml-3 hidden items-center gap-1 md:flex">
-              {NAV.map((n) => (
+              {nav.map((n) => (
                 <NavLink key={n.to} to={n.to} end={n.end} className={linkCls}>
                   {n.label}
                 </NavLink>
@@ -134,7 +137,7 @@ export default function DemoShell({ children }: { children: ReactNode }) {
             </div>
           </div>
           <nav className="mx-auto flex max-w-7xl items-center gap-1 overflow-x-auto px-4 pb-2 md:hidden">
-            {NAV.map((n) => (
+            {nav.map((n) => (
               <NavLink key={n.to} to={n.to} end={n.end} className={linkCls}>
                 {n.label}
               </NavLink>

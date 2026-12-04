@@ -27,6 +27,12 @@ import type {
   AuthoredDocument,
   DocumentsListing,
   DraftDocument,
+  ArchiveFacets,
+  ArchiveFile,
+  ArchivePassages,
+  ArchiveSearchInput,
+  ArchiveSearchResult,
+  ArchiveStatus,
 } from './types'
 
 /** A non-2xx answer from the service; `message` carries FastAPI's `detail`. */
@@ -182,6 +188,22 @@ export const fetchChecklist = (slug: string) => request<SubmissionChecklist>(`/a
 export const recordOutcome = (slug: string, outcome: OutcomeInput) =>
   request<OutcomeResponse>(`/api/tenders/${enc(slug)}/outcome`, json(outcome))
 export const fetchOutcome = (slug: string) => request<OutcomeRecord>(`/api/tenders/${enc(slug)}/outcome`)
+
+// ── Archive (read-only; the archive database sits on the office VPN) ───────
+// Every call but status answers 503 (ARCHIVE_DETAIL) when the archive is off, out of reach or busy, or 504 when a query timed out.
+
+/** Always 200: whether the archive is configured and reachable, how it searches, and what it holds. */
+export const fetchArchiveStatus = () => request<ArchiveStatus>('/api/archive/status')
+/** The filter options: document types, months with their tender folders, categories. */
+export const fetchArchiveFacets = () => request<ArchiveFacets>('/api/archive/facets')
+/** Passages matching `input.q` (meaning + words, or words only); 422 on an unknown role or category id. */
+export const searchArchive = (input: ArchiveSearchInput, signal?: AbortSignal) =>
+  request<ArchiveSearchResult>('/api/archive/search', { ...json(input), signal })
+/** One archived file and every folder it sits in; 404 when unknown or restricted. */
+export const fetchArchiveFile = (sha256: string) => request<ArchiveFile>(`/api/archive/files/${enc(sha256)}`)
+/** A file's passages in order (`limit` 1..200); a pay-like passage comes back withheld, without text. */
+export const fetchArchivePassages = (sha256: string, offset = 0, limit = 50) =>
+  request<ArchivePassages>(`/api/archive/files/${enc(sha256)}/passages?offset=${offset}&limit=${limit}`)
 
 const RUN_EVENT_NAMES = ['step', 'log', 'finding', 'done'] as const
 

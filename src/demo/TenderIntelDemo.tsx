@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import './demo.css'
 import DemoShell from './DemoShell'
 import { DataGate, DataProvider, LiveStoreSync } from './data/DataProvider'
+import ArchiveSearch from './pages/ArchiveSearch'
 import CommandCenter from './pages/CommandCenter'
 import DocumentVault from './pages/DocumentVault'
 import PipelineBoard from './pages/PipelineBoard'
@@ -29,6 +30,7 @@ export default function TenderIntelDemo() {
                 <Route path="tenders/:id" element={<TenderWorkspace />} />
                 <Route path="vault" element={<DocumentVault />} />
                 <Route path="pipeline" element={<PipelineBoard />} />
+                <Route path="archive" element={<ArchiveSearch />} />
                 <Route path="*" element={<Navigate to="." replace />} />
               </Routes>
             </DataGate>

@@ -487,3 +487,158 @@ export type LiveRunEvent = RunEvent | { at?: number; kind: 'error'; message: str
 export function isRunActive(run: RunSummary | null | undefined): boolean {
   return run?.status === 'queued' || run?.status === 'running'
 }
+
+// ── Archive (read-only search over the company's past tenders; office VPN only) ──
+
+/** How the service matched: by meaning and words (embeddings on), or by words only. */
+export type ArchiveSearchKind = 'hybrid' | 'lexical'
+
+export interface ArchiveCounts {
+  files: number
+  /** Files whose original is stored and can be opened. */
+  linkedFiles: number
+  /** Distinct passage texts. */
+  texts: number
+  passages: number
+  tenders: number
+}
+
+/** GET /api/archive/status (always 200). `reason` says why the archive cannot be used; null when it can. */
+export interface ArchiveStatus {
+  configured: boolean
+  reachable: boolean
+  reason: string | null
+  search: ArchiveSearchKind | null
+  counts: ArchiveCounts | null
+  vectorIndex: boolean | null
+}
+
+/** A document type (the service calls it a role), with how many files have it. */
+export interface ArchiveRoleFacet {
+  id: string
+  label: string
+  files: number
+}
+export interface ArchiveTenderFacet {
+  folder: string
+  categories: string[]
+  files: number
+}
+/** `month` is a label like 'April 2026'; months come in chronological order. */
+export interface ArchiveMonthFacet {
+  month: string
+  tenders: ArchiveTenderFacet[]
+}
+export interface ArchiveCategoryFacet {
+  id: string
+  label: string
+  tenders: number
+}
+/** GET /api/archive/facets: the filter options. */
+export interface ArchiveFacets {
+  roles: ArchiveRoleFacet[]
+  months: ArchiveMonthFacet[]
+  categories: ArchiveCategoryFacet[]
+}
+
+/** The body of POST /api/archive/search. `q` is 1..500 characters; `k` 1..50 (default 20). */
+export interface ArchiveSearchInput {
+  q: string
+  k?: number
+  roles?: string[]
+  month?: string
+  tenderFolder?: string
+  categories?: string[]
+  linkedOnly?: boolean
+}
+
+/** One place a passage occurs: a file, its folder location and pages. `url` (the stored original) may be null. */
+export interface ArchiveSource {
+  passageId: string
+  sha256: string
+  fileName: string
+  /** normalizeSource coerces the service's null to ''. */
+  ext: string
+  /** normalizeSource coerces the service's null to ''. */
+  role: string
+  roleLabel: string
+  root: string
+  category: string | null
+  month: string | null
+  tenderFolder: string | null
+  tenderCategories: string[]
+  startPage: number | null
+  endPage: number | null
+  filePages: number | null
+  url: string | null
+}
+
+/** One distinct passage text. `moreSources` counts the places beyond the listed `sources`. */
+export interface ArchiveHit {
+  textHash: string
+  text: string
+  score: number
+  lexicalRank: number | null
+  vectorRank: number | null
+  moreSources: number
+  sources: ArchiveSource[]
+}
+
+/** `withheld` counts matching passages kept back because they look like pay records. */
+export interface ArchiveSearchResult {
+  query: string
+  search: ArchiveSearchKind
+  withheld: number
+  hits: ArchiveHit[]
+}
+
+export interface ArchiveFilePath {
+  root: string
+  /** null when the service could not classify the file. */
+  role: string | null
+  roleLabel: string
+  category: string | null
+  month: string | null
+  tenderFolder: string | null
+  relPath: string
+  fileName: string
+}
+
+/** GET /api/archive/files/{sha256}; 404 when unknown or restricted. */
+export interface ArchiveFile {
+  sha256: string
+  /** null for a file with no extension. */
+  ext: string | null
+  sizeBytes: number | null
+  pages: number | null
+  passages: number
+  url: string | null
+  paths: ArchiveFilePath[]
+}
+
+/** `text` is null (and `withheld` true) for a passage that looks like a pay record. */
+export interface ArchivePassage {
+  passageId: string
+  idx: number
+  startPage: number | null
+  endPage: number | null
+  text: string | null
+  withheld: boolean
+}
+
+/** GET /api/archive/files/{sha256}/passages. */
+export interface ArchivePassages {
+  total: number
+  passages: ArchivePassage[]
+}
+
+/** The `detail` of each 503 the archive endpoints answer with. */
+export const ARCHIVE_DETAIL = {
+  notConfigured: 'archive not configured',
+  unreachable: 'archive unreachable (is the VPN connected?)',
+  guardMissing: 'archive guard table missing',
+  /** 504, and a status reason: the query ran too long. Inline and retryable. */
+  timeout: 'archive query timed out',
+  /** 503 and a status reason: the service's connection pool is full. Inline and retryable. */
+  busy: 'archive busy, retry shortly',
+} as const
