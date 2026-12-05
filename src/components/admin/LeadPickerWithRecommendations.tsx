@@ -40,7 +40,7 @@ export default function LeadPickerWithRecommendations({
     return recommendedUids
       .filter((uid) => (candidateSet ? candidateSet.has(uid) : true))
       .map((uid) => usersById.get(uid))
-      .filter((u): u is User => Boolean(u))
+      .filter((u): u is User => !!u && u.status !== 'deactivated')
   }, [recommendedUids, candidateUids, users])
 
   return (

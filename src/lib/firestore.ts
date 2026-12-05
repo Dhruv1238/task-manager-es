@@ -519,6 +519,33 @@ export async function addTeam(input: AddTeamInput): Promise<string> {
   return teamRef.id
 }
 
+export interface SetTeamStatusInput {
+  teamId: string
+  teamName: string
+  status: 'active' | 'deactivated'
+  actorId: string
+  actorName: string
+}
+
+export async function setTeamStatus(input: SetTeamStatusInput): Promise<void> {
+  const isDeactivating = input.status === 'deactivated'
+  const batch = writeBatch(db)
+  batch.update(tenantDoc('teams', input.teamId), isDeactivating
+    ? { status: 'deactivated', deactivatedAt: serverTimestamp(), deactivatedBy: input.actorId }
+    : { status: 'active', reactivatedAt: serverTimestamp() })
+  recordAuditEvent({
+    actorId: input.actorId,
+    actorName: input.actorName,
+    action: isDeactivating ? 'team.deactivated' : 'team.reactivated',
+    targetType: 'team',
+    targetId: input.teamId,
+    targetTitle: input.teamName,
+    teamId: input.teamId,
+    batch,
+  })
+  await batch.commit()
+}
+
 export interface AddMemberToTeamInput {
   teamId: string
   uid: string
@@ -1265,7 +1292,12 @@ export async function setProjectTeams(input: SetProjectTeamsInput): Promise<void
   const teamLeadIds: string[] = []
   for (const teamId of input.newTeamIds) {
     const tSnap = await getDoc(tenantDoc('teams', teamId))
-    const lead = tSnap.exists() ? (tSnap.data() as { leadId?: string }).leadId : undefined
+    if (!tSnap.exists()) throw new Error('A selected team no longer exists.')
+    const team = tSnap.data() as { leadId?: string; status?: Team['status'] }
+    if (added.includes(teamId) && team.status === 'deactivated') {
+      throw new Error('A deactivated team cannot be added to a project.')
+    }
+    const lead = team.leadId
     if (lead) teamLeadIds.push(lead)
   }
   const accessKeys = await recomputeProjectAccessKeys(input.projectId, {
@@ -1558,6 +1590,12 @@ export async function addTeamTask(input: AddTeamTaskInput): Promise<string> {
   const existingTeamIds: string[] = projectData?.teamIds ?? []
   const needsAttach = !existingTeamIds.includes(input.teamId)
   const advanceFromTaskSetup = projectData?.currentStageId === 'task_setup'
+  const teamSnap = await getDoc(tenantDoc('teams', input.teamId))
+  if (!teamSnap.exists()) throw new Error('Selected team no longer exists.')
+  const teamData = teamSnap.data() as { leadId?: string; status?: Team['status'] }
+  if (teamData.status === 'deactivated') {
+    throw new Error('This team is deactivated. Choose an active team to create a task.')
+  }
 
   const batch = writeBatch(db)
   const taskRef = doc(tenantCol('tasks'))
@@ -1599,10 +1637,7 @@ export async function addTeamTask(input: AddTeamTaskInput): Promise<string> {
   if (input.assigneeId) accessKeysToAdd.push(input.assigneeId)
 
   if (needsAttach) {
-    const teamSnap = await getDoc(tenantDoc('teams', input.teamId))
-    const teamLeadId = teamSnap.exists()
-      ? (teamSnap.data() as { leadId?: string }).leadId
-      : undefined
+    const teamLeadId = teamData.leadId
     if (teamLeadId) accessKeysToAdd.push(teamLeadId)
     batch.update(projectRef, {
       teamIds: arrayUnion(input.teamId),
@@ -1739,6 +1774,12 @@ export async function addSubtask(input: AddSubtaskInput): Promise<string> {
   const crossTeam = input.teamId !== input.parentTeamId
   let needsAttach = false
   let teamLeadId: string | null = null
+  const selectedTeamSnap = await getDoc(tenantDoc('teams', input.teamId))
+  if (!selectedTeamSnap.exists()) throw new Error('Selected team no longer exists.')
+  const selectedTeam = selectedTeamSnap.data() as { leadId?: string; status?: Team['status'] }
+  if (selectedTeam.status === 'deactivated') {
+    throw new Error('This team is deactivated. Choose an active team to create a subtask.')
+  }
   if (crossTeam) {
     const projectSnap = await getDoc(tenantDoc('projects', input.projectId))
     const teamIds: string[] = projectSnap.exists()
@@ -1746,10 +1787,7 @@ export async function addSubtask(input: AddSubtaskInput): Promise<string> {
       : []
     needsAttach = !teamIds.includes(input.teamId)
     if (needsAttach) {
-      const teamSnap = await getDoc(tenantDoc('teams', input.teamId))
-      teamLeadId = teamSnap.exists()
-        ? ((teamSnap.data() as { leadId?: string }).leadId ?? null)
-        : null
+      teamLeadId = selectedTeam.leadId ?? null
     }
   }
 
@@ -2966,6 +3004,12 @@ export async function duplicateTask(
   const crossTeam = teamId !== source.teamId
   let needsAttach = false
   let teamLeadId: string | null = null
+  const selectedTeamSnap = await getDoc(tenantDoc('teams', teamId))
+  if (!selectedTeamSnap.exists()) throw new Error('Selected team no longer exists.')
+  const selectedTeam = selectedTeamSnap.data() as { leadId?: string; status?: Team['status'] }
+  if (selectedTeam.status === 'deactivated') {
+    throw new Error('This team is deactivated. Choose an active team to duplicate the task.')
+  }
   if (crossTeam) {
     const projectSnap = await getDoc(tenantDoc('projects', source.projectId))
     const teamIds: string[] = projectSnap.exists()
@@ -2973,10 +3017,7 @@ export async function duplicateTask(
       : []
     needsAttach = !teamIds.includes(teamId)
     if (needsAttach) {
-      const teamSnap = await getDoc(tenantDoc('teams', teamId))
-      teamLeadId = teamSnap.exists()
-        ? ((teamSnap.data() as { leadId?: string }).leadId ?? null)
-        : null
+      teamLeadId = selectedTeam.leadId ?? null
     }
   }
 

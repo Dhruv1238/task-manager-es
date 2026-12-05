@@ -10,6 +10,7 @@ import {
   type QueryDocumentSnapshot,
   type DocumentData,
 } from 'firebase/firestore'
+import { getFunctions, httpsCallable } from 'firebase/functions'
 import { useAuth } from '../contexts/AuthContext'
 import { useOrgStructure } from '../contexts/AppConfigContext'
 import { usePermissions } from '../hooks/usePermissions'
@@ -20,6 +21,7 @@ import type { RoleDef } from '../types/v2'
 import AdminActionBar from '../components/admin/AdminActionBar'
 import SearchInput from '../components/ui/SearchInput'
 import Modal from '../components/ui/Modal'
+import { app } from '../lib/firebase'
 
 const PAGE_SIZE = 25
 
@@ -51,6 +53,48 @@ function RoleChips({ user, roles }: { user: User; roles: RoleDef[] }) {
         </span>
       ))}
     </span>
+  )
+}
+
+function ProfileEditModal({
+  user,
+  saving,
+  error,
+  onClose,
+  onSave,
+}: {
+  user: User | null
+  saving: boolean
+  error: string | null
+  onClose: () => void
+  onSave: (uid: string, displayName: string, email: string) => void
+}) {
+  const [displayName, setDisplayName] = useState('')
+  const [email, setEmail] = useState('')
+  useEffect(() => {
+    setDisplayName(user?.displayName ?? '')
+    setEmail(user?.email ?? '')
+  }, [user])
+  if (!user) return null
+  return (
+    <Modal open onClose={onClose} title={`Edit member · ${user.displayName}`} description="Update the member's name and sign-in email." closeOnBackdrop={!saving}>
+      <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); onSave(user.uid, displayName, email) }}>
+        {error && <p className="rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-3 py-2 text-sm text-tone-danger-fg">{error}</p>}
+        <label className="block space-y-1.5 text-sm text-fg-muted">
+          <span>Name</span>
+          <input autoFocus required maxLength={100} value={displayName} onChange={(event) => setDisplayName(event.target.value)} className="w-full rounded-lg border border-line bg-fill-1 px-3 py-2.5 text-fg outline-none focus:border-brand" />
+        </label>
+        <label className="block space-y-1.5 text-sm text-fg-muted">
+          <span>Email</span>
+          <input required type="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} className="w-full rounded-lg border border-line bg-fill-1 px-3 py-2.5 text-fg outline-none focus:border-brand" />
+          <span className="block text-xs text-fg-subtle">Changing this also updates the member's Firebase sign-in email.</span>
+        </label>
+        <div className="flex gap-3 pt-2">
+          <button type="button" onClick={onClose} disabled={saving} className="flex-1 rounded-lg border border-line bg-fill-2 px-4 py-2.5 text-sm font-medium text-fg-muted disabled:opacity-60">Cancel</button>
+          <button type="submit" disabled={saving || !displayName.trim() || !email.trim()} className="flex-1 rounded-lg bg-brand-gradient px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60">{saving ? 'Saving…' : 'Save changes'}</button>
+        </div>
+      </form>
+    </Modal>
   )
 }
 
@@ -143,12 +187,16 @@ export default function AdminMembers() {
   const [revealed, setRevealed] = useState<Set<string>>(new Set())
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [editing, setEditing] = useState<User | null>(null)
+  const [profileTarget, setProfileTarget] = useState<User | null>(null)
+  const [profileSaving, setProfileSaving] = useState(false)
+  const [profileError, setProfileError] = useState<string | null>(null)
   const [savingRoles, setSavingRoles] = useState(false)
   const canEditRoles = profile?.globalRole === 'super_admin'
   // Deactivation is gated on the members:update permission (super-admins always
   // qualify via the coarse flag). The confirm modal + per-row guardrails below
   // enforce no-self-deactivate and the last-super-admin rule.
   const perms = usePermissions()
+  const canEditProfiles = perms.isSuperAdmin
   const canManageMembers = perms.isSuperAdmin || perms.can('members', 'update')
   // Temp-password visibility is its own sensitive grant (credentials module in
   // the access matrix) — members:view alone must not expose credentials.
@@ -217,6 +265,28 @@ export default function AdminMembers() {
       setEditing(null)
     } finally {
       setSavingRoles(false)
+    }
+  }
+
+  async function saveProfile(uid: string, displayName: string, email: string) {
+    setProfileError(null)
+    setProfileSaving(true)
+    try {
+      const updateProfile = httpsCallable<
+        { uid: string; displayName: string; email: string },
+        { uid: string; displayName: string; email: string }
+      >(getFunctions(app), 'updateMemberProfile')
+      const result = await updateProfile({ uid, displayName: displayName.trim(), email: email.trim() })
+      setUsers((prev) => prev.map((member) => member.uid === uid ? { ...member, ...result.data } : member))
+      setProfileTarget(null)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not update this member.'
+      const code = typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code ?? '')
+        : ''
+      setProfileError(code ? `${code}: ${message}` : message.replace(/^FirebaseError:\s*/i, ''))
+    } finally {
+      setProfileSaving(false)
     }
   }
 
@@ -444,6 +514,11 @@ export default function AdminMembers() {
                               {isDeactivated ? 'Reactivate' : 'Deactivate'}
                             </button>
                           )}
+                          {canEditProfiles && !isSelf && (
+                            <button type="button" onClick={() => { setProfileError(null); setProfileTarget(u) }} className="inline-flex min-w-20 items-center justify-center whitespace-nowrap rounded-md border border-line bg-fill-2 px-2.5 py-1.5 text-xs font-medium text-fg-muted transition hover:bg-fill-4">
+                              Edit profile
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -482,6 +557,14 @@ export default function AdminMembers() {
         saving={savingRoles}
         onClose={() => setEditing(null)}
         onSave={saveRoles}
+      />
+
+      <ProfileEditModal
+        user={profileTarget}
+        saving={profileSaving}
+        error={profileError}
+        onClose={() => { if (!profileSaving) setProfileTarget(null) }}
+        onSave={saveProfile}
       />
 
       <Modal

@@ -154,6 +154,11 @@ export default function Teams() {
                 <h3 className="text-lg font-semibold text-fg group-hover:text-fg">
                   {t.name}
                 </h3>
+                {t.status === 'deactivated' && (
+                  <span className="mt-1 w-fit rounded-full border border-tone-warn-bd bg-tone-warn-bg px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-tone-warn-fg">
+                    Deactivated
+                  </span>
+                )}
                 {t.description && (
                   <p className="mt-1 line-clamp-2 text-sm text-fg-subtle">{t.description}</p>
                 )}

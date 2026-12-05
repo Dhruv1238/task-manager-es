@@ -7,8 +7,9 @@ import { useTeamTasks } from '../hooks/useTeamTasks'
 import { usePermissions } from '../hooks/usePermissions'
 import AddTeamMemberModal from '../components/admin/AddTeamMemberModal'
 import RemoveMemberConfirmModal from '../components/admin/RemoveMemberConfirmModal'
+import Modal from '../components/ui/Modal'
 import { useAuth } from '../contexts/AuthContext'
-import { setTeamLead, tenantDoc } from '../lib/firestore'
+import { setTeamLead, setTeamStatus, tenantDoc } from '../lib/firestore'
 import { isProjectLive } from '../lib/projectStatus'
 import MemberWorkload from '../components/charts/MemberWorkload'
 import WeeklyCompletionLine from '../components/charts/WeeklyCompletionLine'
@@ -71,6 +72,9 @@ export default function TeamDetail() {
   const [addOpen, setAddOpen] = useState(false)
   const [removing, setRemoving] = useState<User | null>(null)
   const [promotingLeadUid, setPromotingLeadUid] = useState<string | null>(null)
+  const [teamStatusDialogOpen, setTeamStatusDialogOpen] = useState(false)
+  const [teamStatusSaving, setTeamStatusSaving] = useState(false)
+  const [teamStatusError, setTeamStatusError] = useState<string | null>(null)
   const [tab, setTab] = useState<TeamTab>('overview')
   const { users } = useAllUsers()
   const { projects } = useAllProjects()
@@ -79,6 +83,7 @@ export default function TeamDetail() {
   const { user: authUser, profile } = useAuth()
   // Admins, the team lead, or anyone the Role-Hierarchy grants Teams → Update.
   const canManageRoster = isAdmin || isTeamLead || can('teams', 'update')
+  const canManageTeamStatus = isAdmin || can('teams', 'update')
 
   useEffect(() => {
     if (!teamId) return
@@ -138,6 +143,28 @@ export default function TeamDetail() {
   const assignedProjects = canManageRoster
     ? projects.filter((p) => (p.teamIds ?? []).includes(team.id))
     : []
+  const currentTeam = team
+
+  async function confirmTeamStatusChange() {
+    if (!authUser) return
+    const nextStatus = currentTeam.status === 'deactivated' ? 'active' : 'deactivated'
+    setTeamStatusError(null)
+    setTeamStatusSaving(true)
+    try {
+      await setTeamStatus({
+        teamId: currentTeam.id,
+        teamName: currentTeam.name,
+        status: nextStatus,
+        actorId: authUser.uid,
+        actorName: profile?.displayName ?? authUser.email ?? 'Admin',
+      })
+      setTeamStatusDialogOpen(false)
+    } catch (error) {
+      setTeamStatusError(error instanceof Error ? error.message : 'Could not update this team.')
+    } finally {
+      setTeamStatusSaving(false)
+    }
+  }
 
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
@@ -152,10 +179,32 @@ export default function TeamDetail() {
       </Link>
 
       <div className="mt-4 mb-6">
-        <h1 className="text-3xl font-semibold tracking-tight text-fg">{team.name}</h1>
-        {team.description && (
-          <p className="mt-2 max-w-2xl text-fg-muted">{team.description}</p>
-        )}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-3xl font-semibold tracking-tight text-fg">{team.name}</h1>
+              {team.status === 'deactivated' && (
+                <span className="rounded-full border border-tone-warn-bd bg-tone-warn-bg px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-tone-warn-fg">
+                  Deactivated
+                </span>
+              )}
+            </div>
+            {team.description && (
+              <p className="mt-2 max-w-2xl text-fg-muted">{team.description}</p>
+            )}
+          </div>
+          {canManageTeamStatus && (
+            <button
+              type="button"
+              onClick={() => { setTeamStatusError(null); setTeamStatusDialogOpen(true) }}
+              className={team.status === 'deactivated'
+                ? 'rounded-lg border border-line bg-fill-2 px-3 py-2 text-sm font-medium text-fg-muted transition hover:bg-fill-4'
+                : 'rounded-lg border border-tone-danger-bd px-3 py-2 text-sm font-medium text-tone-danger-fg transition hover:bg-tone-danger-bg'}
+            >
+              {team.status === 'deactivated' ? 'Reactivate team' : 'Deactivate team'}
+            </button>
+          )}
+        </div>
         <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-fg-subtle">
           <span>
             {team.memberIds.length} member{team.memberIds.length === 1 ? '' : 's'}
@@ -166,6 +215,12 @@ export default function TeamDetail() {
           </span>
         </div>
       </div>
+
+      {team.status === 'deactivated' && (
+        <div className="mb-6 rounded-xl border border-tone-warn-bd bg-tone-warn-bg px-4 py-3 text-sm text-tone-warn-fg">
+          This team is inactive. Existing projects and tasks are kept, but it is unavailable for new assignments.
+        </div>
+      )}
 
       {!team.leadId && (
         <div className="mb-6 flex flex-col gap-3 rounded-2xl border border-tone-warn-bd bg-tone-warn-bg p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -434,6 +489,42 @@ export default function TeamDetail() {
           member={removing}
         />
       )}
+
+      <Modal
+        open={teamStatusDialogOpen}
+        onClose={() => { if (!teamStatusSaving) setTeamStatusDialogOpen(false) }}
+        title={team.status === 'deactivated' ? `Reactivate ${team.name}?` : `Deactivate ${team.name}?`}
+        description={team.status === 'deactivated'
+          ? 'This team will be available again when assigning teams to projects and creating tasks.'
+          : 'This team will no longer be offered for new project or task assignments. Existing projects and tasks will remain unchanged.'}
+        closeOnBackdrop={!teamStatusSaving}
+      >
+        {teamStatusError && (
+          <p className="mb-3 rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-3 py-2 text-sm text-tone-danger-fg">
+            {teamStatusError}
+          </p>
+        )}
+        <div className="flex gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => setTeamStatusDialogOpen(false)}
+            disabled={teamStatusSaving}
+            className="flex-1 rounded-lg border border-line bg-fill-2 px-4 py-2.5 text-sm font-medium text-fg-muted disabled:opacity-60"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void confirmTeamStatusChange()}
+            disabled={teamStatusSaving}
+            className={team.status === 'deactivated'
+              ? 'flex-1 rounded-lg bg-brand-gradient px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60'
+              : 'flex-1 rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-4 py-2.5 text-sm font-medium text-tone-danger-fg disabled:opacity-60'}
+          >
+            {teamStatusSaving ? 'Saving…' : team.status === 'deactivated' ? 'Reactivate' : 'Deactivate'}
+          </button>
+        </div>
+      </Modal>
     </div>
   )
 }

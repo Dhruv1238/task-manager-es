@@ -102,6 +102,7 @@ export default function TeamPicker({ value, onChange, placeholder, includeIds, i
     const s = search.trim().toLowerCase()
     const includeSet = includeIds ? new Set(includeIds) : null
     return teams
+      .filter((t) => t.status !== 'deactivated')
       .filter((t) => (includeSet ? includeSet.has(t.id) : true))
       .filter((t) => {
         if (!s) return true
@@ -155,6 +156,11 @@ export default function TeamPicker({ value, onChange, placeholder, includeIds, i
                     .join('')}
                 </span>
                 <span className="truncate text-fg-strong">{selected.name}</span>
+                {selected.status === 'deactivated' && (
+                  <span className="shrink-0 rounded-full border border-tone-warn-bd bg-tone-warn-bg px-1.5 py-0.5 text-[10px] text-tone-warn-fg">
+                    Inactive
+                  </span>
+                )}
               </span>
             ) : (
               <span className="text-fg-subtle">{placeholder ?? 'Select a team'}</span>
