@@ -19,6 +19,7 @@ import {
   type TenderSummary,
 } from '../api/types'
 import { setDemoNow } from '../lib/clock'
+import { refreshedExtras, useWatchPackInputs } from '../live/packFileState'
 import { useDemoStore } from '../state/store'
 import AiOrb from '../ui/AiOrb'
 import { Button } from '../ui/primitives'
@@ -197,7 +198,7 @@ function LiveDataProvider({ children }: { children: ReactNode }) {
         if (b) bundles[s.slug] = b
         else delete bundles[s.slug]
         const x = found[s.slug]?.extras
-        if (x) extras[s.slug] = x
+        if (x) extras[s.slug] = refreshedExtras(cur.extras[s.slug], x)
       })
       Object.keys(bundles).forEach((slug) => {
         if (!summaries.some((s) => s.slug === slug)) delete bundles[slug]
@@ -358,6 +359,8 @@ export function DataGate({ children }: { children: ReactNode }) {
 export function LiveStoreSync() {
   const { live, summaries } = useData()
   const store = useDemoStore()
+  // and, from the first load on, what each tender's bid pack file is made from (drafts, stored files, report)
+  useWatchPackInputs()
   useEffect(() => {
     if (!live) return
     summaries.forEach((s) => {

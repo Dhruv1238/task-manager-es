@@ -398,6 +398,147 @@ function ComplianceBody({ ctx, item, sno, part, parts }: { ctx: PackCtx; item: P
   )
 }
 
+/** Rows (requirement rows and job rows together) the past-work preview page holds before it says how many more follow. */
+const PAST_WORK_PREVIEW_ROWS = 12
+
+/**
+ * Live mode, before the file is made: the past-work section's summary table from the picks this
+ * browser knows (print-safe lines only). The file HIVE makes sets the full table with page numbers
+ * and encloses each job's work order and certificate after it.
+ */
+function PastWorkBody({ ctx, item, sno }: { ctx: PackCtx; item: PackItem; sno: number }) {
+  const work = ctx.pastWork
+  const byId = new Map((work?.jobs ?? []).map((j, i) => [j.jobId, { job: j, n: i + 1 }]))
+  const rows: ReactNode[] = []
+  let shown = 0
+  const listed = new Set<string>()
+  for (const [g, group] of (work?.groups ?? []).entries()) {
+    if (rows.length >= PAST_WORK_PREVIEW_ROWS) break
+    rows.push(
+      <tr key={`g${g}`}>
+        <td colSpan={6} className="tp-strong" style={{ background: '#ececec' }}>
+          <span className="tp-clamp2">
+            {group.requirement}
+            {group.clause ? ` (${group.clause})` : ''}
+          </span>
+        </td>
+      </tr>,
+    )
+    for (const id of group.jobIds) {
+      const hit = byId.get(id)
+      if (!hit || rows.length >= PAST_WORK_PREVIEW_ROWS) continue
+      const { job: j, n } = hit
+      if (!listed.has(id)) shown += 1
+      listed.add(id)
+      rows.push(
+        <tr key={`g${g}:${id}`}>
+          <td className="tp-mono">{n}</td>
+          <td>
+            <span className="tp-clamp2">{j.client}</span>
+          </td>
+          <td>
+            <span className="tp-clamp2">{j.title}</span>
+          </td>
+          <td className="tp-small">
+            <span className="tp-clamp2">{j.orderRef || '-'}</span>
+          </td>
+          <td className="tp-small">
+            <span className="tp-clamp2">{j.value || 'As per work order'}</span>
+          </td>
+          <td className="tp-small">
+            <span className="tp-clamp2">{j.certificate || '-'}</span>
+          </td>
+        </tr>,
+      )
+    }
+  }
+  const more = (work?.jobs.length ?? 0) - shown
+  return (
+    <>
+      <DocTab item={item} sno={sno} />
+      <p className="tp-p tp-strong">Experience: summary of work orders enclosed</p>
+      <table className="tp-table">
+        <thead>
+          <tr>
+            <th style={{ width: 34 }}>S. No.</th>
+            <th style={{ width: 110 }}>Client</th>
+            <th>Nature of work</th>
+            <th style={{ width: 120 }}>Work order no. and date</th>
+            <th style={{ width: 100 }}>Value</th>
+            <th style={{ width: 100 }}>Completion certificate</th>
+          </tr>
+        </thead>
+        <tbody>{rows}</tbody>
+      </table>
+      {more > 0 && (
+        <p className="tp-small tp-muted">
+          and {more} more work order{more > 1 ? 's' : ''}
+        </p>
+      )}
+      <p className="tp-note">The work orders and completion certificates of these jobs follow this table, in the same order, in the file HIVE makes.</p>
+    </>
+  )
+}
+
+/** People the team preview page lists before it says how many more follow. */
+const TEAM_PREVIEW_ROWS = 14
+
+/**
+ * Live mode, before the file is made: the team section's team table from the people this browser
+ * knows are picked (print-fit lines only), drawn only when that team is passed. The file HIVE makes
+ * adds each CV's page number and puts every person's CV, in the company's key-personnel form, and
+ * their certificates after the table.
+ */
+function TeamBody({ ctx, item, sno }: { ctx: PackCtx; item: PackItem; sno: number }) {
+  const members = ctx.team?.members
+  if (!members) return <DocTab item={item} sno={sno} />
+  const more = members.length - TEAM_PREVIEW_ROWS
+  return (
+    <>
+      <DocTab item={item} sno={sno} />
+      <p className="tp-p tp-strong">Proposed team details</p>
+      <table className="tp-table">
+        <thead>
+          <tr>
+            <th style={{ width: 34 }}>S. No.</th>
+            <th style={{ width: 112 }}>Name</th>
+            <th>Proposed position</th>
+            <th style={{ width: 110 }}>Current designation</th>
+            <th style={{ width: 110 }}>Qualification</th>
+            <th style={{ width: 70 }}>Experience (years)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {members.slice(0, TEAM_PREVIEW_ROWS).map((m, i) => (
+            <tr key={m.personId}>
+              <td className="tp-mono">{i + 1}</td>
+              <td>
+                <span className="tp-clamp2">{m.name}</span>
+              </td>
+              <td>
+                <span className="tp-clamp2">{m.position}</span>
+              </td>
+              <td className="tp-small">
+                <span className="tp-clamp2">{m.designation || '-'}</span>
+              </td>
+              <td className="tp-small">
+                <span className="tp-clamp2">{m.qualification || '-'}</span>
+              </td>
+              <td className="tp-small">{m.years || '-'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {more > 0 && (
+        <p className="tp-small tp-muted">
+          and {more} more {more > 1 ? 'people' : 'person'}
+        </p>
+      )}
+      <p className="tp-note">Each person's CV, in the company's key-personnel form, and their certificates follow this table, in the same order, in the file HIVE makes.</p>
+    </>
+  )
+}
+
 // ── Document templates (Kieth drafts) ──────────────────────────────────────
 
 function BidderDetails({ ctx, item, sno }: { ctx: PackCtx; item: PackItem; sno: number }) {
@@ -1097,6 +1238,8 @@ function body(item: PackItem, ctx: PackCtx, sno: number, part: number, parts: nu
   if (item.sys === 'letter') return <LetterBody ctx={ctx} item={item} sno={sno} />
   if (item.sys === 'index') return <IndexBody ctx={ctx} item={item} sno={sno} part={part} parts={parts} />
   if (item.sys === 'compliance') return <ComplianceBody ctx={ctx} item={item} sno={sno} part={part} parts={parts} />
+  if (item.sys === 'pastwork') return <PastWorkBody ctx={ctx} item={item} sno={sno} />
+  if (item.sys === 'team') return <TeamBody ctx={ctx} item={item} sno={sno} />
   if (item.status === 'missing') return <Pending item={item} sno={sno} />
   if (item.status === 'attached') return <Attached item={item} sno={sno} mode={mode} part={part} parts={parts} />
   if (item.draft && (item.status === 'draft' || item.status === 'approved')) return <DraftBody ctx={ctx} item={item} sno={sno} part={part} parts={parts} />

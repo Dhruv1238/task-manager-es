@@ -4,6 +4,7 @@ import type { OutcomeInput, OutcomeResponse, OutcomeResult, PackFiles, PackForma
 import { useData } from '../data/useData'
 import { useDemoStore, type Outcome } from '../state/store'
 import { useToast } from '../ui/useToast'
+import { fileIsCurrent, makePackFile, packFileStore, type MakeDeps } from './packFileState'
 
 /**
  * Live mode only: the server-rendered bid pack (PDF / Word) and the bid
@@ -20,29 +21,100 @@ export const RESULT_LABEL: Record<OutcomeResult, string> = { won: 'Won', lost: '
 /** The walkthrough store's older outcome vocabulary (it drives the pipeline board). */
 const STORE_RESULT: Record<OutcomeResult, Outcome['result']> = { won: 'won', lost: 'lost', not_submitted: 'dropped' }
 
-/** A generate answer carries only the formats it rendered; keep any other one from before. */
-function mergeFiles(prev: PackFiles | null, res: PackGenerateResult): PackFiles {
-  return { generatedAt: res.generatedAt, pdf: res.pdf ?? prev?.pdf ?? null, docx: res.docx ?? prev?.docx ?? null }
+/** A tab this page opened: what the download needs of `Window`. */
+export interface TabHandle {
+  opener: unknown
+  closed: boolean
+  location: { href: string }
+  document?: { title: string; body: { textContent: string | null } | null }
+  close: () => void
 }
 
-/** Opens a URL in a new tab without handing it this page; false when the browser blocked the tab. */
-function openTab(url: string): boolean {
-  const w = window.open(url, '_blank')
-  if (!w) return false
+/** Opens a URL in a new tab without handing it this page; null when the browser blocked the tab. */
+export function openTab(open: (url: string) => TabHandle | null, url: string): TabHandle | null {
+  const w = open(url)
+  if (!w) return null
   try {
     w.opener = null
   } catch {
     // already navigated cross-origin — nothing to detach
   }
-  return true
+  return w
+}
+
+function say(tab: TabHandle, title: string, text: string) {
+  try {
+    if (tab.document) {
+      tab.document.title = title
+      if (tab.document.body) tab.document.body.textContent = text
+    }
+  } catch {
+    // not this page's tab any more
+  }
+}
+
+/** A tab still on the blank page after the file was sent to it (the file downloaded) closes after this long. */
+export const CLOSE_BLANK_MS = 10_000
+
+export interface DownloadDeps extends MakeDeps {
+  fmt: PackFormat
+  /** The files the screen shows. */
+  files: PackFiles | null
+  /** The file's address (the latest file of that format). */
+  url: string
+  /** `window.open(url, '_blank')`. */
+  open: (url: string) => TabHandle | null
+  /** `setTimeout`. */
+  later?: (fn: () => void, ms: number) => void
+}
+
+export type DownloadResult =
+  | { outcome: 'opened' | 'blocked' | 'busy' }
+  | { outcome: 'made'; res: PackGenerateResult; blocked: boolean }
+  | { outcome: 'failed'; error: string }
+
+/**
+ * The clicked format, opened in a new tab. A file made in this session from the pack as it stands
+ * opens straight away. Otherwise the file is made again first (both formats, so they match), which
+ * takes several seconds on a real tender, longer than a browser lets a click open a tab: the tab
+ * opens on a blank page at the click and is sent to the file once it is made (closed if that
+ * fails).
+ */
+export async function runDownload(d: DownloadDeps): Promise<DownloadResult> {
+  if (d.store.get(d.slug).busy) return { outcome: 'busy' }
+  if (fileIsCurrent(d.store.get(d.slug), d.files, d.fmt)) return { outcome: openTab(d.open, d.url) ? 'opened' : 'blocked' }
+  // before any await, while the click still counts
+  const tab = openTab(d.open, 'about:blank')
+  if (tab) say(tab, 'Bid pack', 'HIVE is making the bid pack file. It opens here when it is ready.')
+  const made = await makePackFile(d)
+  if (!made.ok) {
+    try {
+      tab?.close()
+    } catch {
+      // already gone
+    }
+    return made.busy ? { outcome: 'busy' } : { outcome: 'failed', error: made.error }
+  }
+  if (!tab || tab.closed) return { outcome: 'made', res: made.res, blocked: !openTab(d.open, d.url) }
+  say(tab, 'Bid pack', 'The bid pack file is downloading. This tab closes by itself.')
+  tab.location.href = d.url
+  // the file comes as a download, which leaves the tab blank: close it (a tab showing the file is another origin and stays)
+  ;(d.later ?? ((fn, ms) => setTimeout(fn, ms)))(() => {
+    try {
+      if (!tab.closed && tab.location.href === 'about:blank') tab.close()
+    } catch {
+      // showing the file
+    }
+  }, CLOSE_BLANK_MS)
+  return { outcome: 'made', res: made.res, blocked: false }
 }
 
 /**
- * Generate both formats on the service (so the PDF and the Word file always match the same pack
- * state and timestamp), then open the clicked one in a new tab. `busy` is the clicked format.
+ * Open the clicked format in a new tab, making the file first unless the one shown was made in
+ * this session from the pack as it stands. `busy` is the clicked format.
  */
 export function usePackDownload(slug: string) {
-  const { patchExtras } = useData()
+  const { getExtras, patchExtras } = useData()
   const toast = useToast()
   const [busy, setBusy] = useState<PackFormat | null>(null)
   const busyRef = useRef(false)
@@ -53,28 +125,31 @@ export function usePackDownload(slug: string) {
       busyRef.current = true
       setBusy(fmt)
       try {
-        const res = await generatePack(slug)
-        patchExtras(slug, (x) => ({ ...x, packFiles: mergeFiles(x.packFiles, res) }))
-        const opened = openTab(packFileUrl(slug, fmt))
-        if (!opened) toast(`The browser blocked the new tab — use “Open ${FORMAT_LABEL[fmt]}” beside the buttons.`, 'warn')
-        else toast(res.pdf ? `Bid pack generated · ${res.pdf.pages} pages.` : `Bid pack ${FORMAT_LABEL[fmt]} generated.`, 'ok')
-        // The service's own record of the files (same answer, unless another tab generated since).
-        fetchPackManifest(slug).then(
-          (files) => {
-            if (files && files.generatedAt) patchExtras(slug, (x) => ({ ...x, packFiles: files }))
-          },
-          () => {
-            // the merged generate answer is already shown
-          },
-        )
-      } catch (e) {
-        toast(`HIVE could not generate the bid pack ${FORMAT_LABEL[fmt]} — ${errText(e)}`, 'warn')
+        // shared with the bid pack view's "Update the file": one file is made at a time
+        const r = await runDownload({
+          slug,
+          fmt,
+          files: getExtras(slug)?.packFiles ?? null,
+          url: packFileUrl(slug, fmt),
+          open: (url) => window.open(url, '_blank'),
+          store: packFileStore,
+          generate: generatePack,
+          fetchManifest: fetchPackManifest,
+          patchFiles: (fn) => patchExtras(slug, (x) => ({ ...x, packFiles: fn(x.packFiles) })),
+        })
+        const blocked = `The browser blocked the new tab — use “Open ${FORMAT_LABEL[fmt]}” beside the buttons.`
+        if (r.outcome === 'blocked') toast(blocked, 'warn')
+        else if (r.outcome === 'failed') toast(`HIVE could not make the bid pack ${FORMAT_LABEL[fmt]} — ${r.error}`, 'warn')
+        else if (r.outcome === 'made') {
+          if (r.blocked) toast(blocked, 'warn')
+          else toast(r.res.pdf ? `Bid pack file made · ${r.res.pdf.pages} pages.` : `Bid pack ${FORMAT_LABEL[fmt]} made.`, 'ok')
+        }
       } finally {
         busyRef.current = false
         setBusy(null)
       }
     },
-    [slug, patchExtras, toast],
+    [slug, getExtras, patchExtras, toast],
   )
 
   return { busy, download }

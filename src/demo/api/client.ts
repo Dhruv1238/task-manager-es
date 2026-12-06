@@ -33,6 +33,12 @@ import type {
   ArchiveSearchInput,
   ArchiveSearchResult,
   ArchiveStatus,
+  JobFacets,
+  PastWorkChoiceInput,
+  PastWorkCriterion,
+  PastWorkListing,
+  TeamChoiceInput,
+  TeamListing,
 } from './types'
 
 /** A non-2xx answer from the service; `message` carries FastAPI's `detail`. */
@@ -179,11 +185,19 @@ export const generatePack = (slug: string, formats: PackFormat[] = ['pdf', 'docx
 export const fetchPackManifest = (slug: string) => request<PackFiles>(`/api/tenders/${enc(slug)}/pack/manifest`)
 /** The latest generated file (served as an attachment); 404 until one was generated. */
 export const packFileUrl = (slug: string, fmt: PackFormat) => `${HIVE_API}/api/tenders/${enc(slug)}/pack/files/${fmt}`
+/**
+ * Page `n` (1-based) of a generated PDF as a JPEG, `w` px wide (the service rounds it up to one of
+ * 300/600/900/1200/1600); 404 when there is no file or no such page. `v` (the file's document id)
+ * names the file the page comes from, so the browser may keep the picture for good.
+ */
+export const packPageUrl = (slug: string, n: number, w = 900, v?: string) =>
+  `${HIVE_API}/api/tenders/${enc(slug)}/pack/pages/${n}.jpg?w=${w}${v ? `&v=${enc(v)}` : ''}`
 
 // ── Pre-submission checklist ───────────────────────────────────────────────
 
 /** What a person must still do to the pack before it goes out (signatures, stamp paper, originals, blanks). */
-export const fetchChecklist = (slug: string) => request<SubmissionChecklist>(`/api/tenders/${enc(slug)}/pack/checklist`)
+export const fetchChecklist = (slug: string, init?: { signal?: AbortSignal }) =>
+  request<SubmissionChecklist>(`/api/tenders/${enc(slug)}/pack/checklist`, init)
 /** Records (or replaces) the tender's outcome; Kieth turns it into lessons for similar tenders. */
 export const recordOutcome = (slug: string, outcome: OutcomeInput) =>
   request<OutcomeResponse>(`/api/tenders/${enc(slug)}/outcome`, json(outcome))
@@ -204,6 +218,37 @@ export const fetchArchiveFile = (sha256: string) => request<ArchiveFile>(`/api/a
 /** A file's passages in order (`limit` 1..200); a pay-like passage comes back withheld, without text. */
 export const fetchArchivePassages = (sha256: string, offset = 0, limit = 50) =>
   request<ArchivePassages>(`/api/archive/files/${enc(sha256)}/passages?offset=${offset}&limit=${limit}`)
+
+// ── Past work (proof of previous work, read from the archive's job records) ─
+// Same failures as the archive calls, plus 503 PASTWORK_DETAIL.notLoaded while the job tables are missing.
+// Answers are raw wire: read them through lib/pastWork.ts.
+
+/** Every experience criterion of the tender with its picks, alternatives and the saved choices. */
+export const fetchPastWork = (tenderId: string) => request<PastWorkListing>(`/api/tenders/${enc(tenderId)}/past-work`)
+/**
+ * Saves one criterion's pins, removals and filter edits; answers the recomputed criterion. A failed
+ * PUT saved nothing. `label` is never sent, even when the spec passed in carries one: the service
+ * derives it from the tender and rejects an over-long one.
+ */
+export function savePastWorkChoice(tenderId: string, key: string, body: PastWorkChoiceInput) {
+  const spec = body.spec ? Object.fromEntries(Object.entries(body.spec).filter(([field]) => field !== 'label')) : null
+  const wire = { pinned: body.pinned, removed: body.removed, spec }
+  return request<PastWorkCriterion>(`/api/tenders/${enc(tenderId)}/past-work/${enc(key)}`, { ...json(wire), method: 'PUT' })
+}
+/** Kinds of work (with job counts), client types and the years the job records cover. */
+export const fetchJobFacets = () => request<JobFacets>('/api/archive/jobs/facets')
+
+// ── Team for a bid (people and CVs, read from the archive's staff records) ──
+// Same failures as past work: 404 unknown tender (or a service without the team routes), 409 no
+// report yet, 503 / 504 when the archive is off, out of reach, busy or slow, or the staff tables
+// are missing. Answers are raw wire: read them through lib/team.ts, which keeps only what the
+// screen shows.
+
+/** The roles the tender asks for (or the company's usual team), each with picked people and alternatives. */
+export const fetchTeam = (tenderId: string) => request<TeamListing>(`/api/tenders/${enc(tenderId)}/team`)
+/** Saves one change (a role's pins, removals and edits; or adding, removing, putting back a role); answers the new listing. */
+export const saveTeam = (tenderId: string, body: TeamChoiceInput) =>
+  request<TeamListing>(`/api/tenders/${enc(tenderId)}/team`, { ...json(body), method: 'PUT' })
 
 const RUN_EVENT_NAMES = ['step', 'log', 'finding', 'done'] as const
 

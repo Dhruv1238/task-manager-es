@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
 import { Reorder, useDragControls } from 'framer-motion'
@@ -33,10 +33,15 @@ import {
   buildItems,
   defaultOrder,
   EXCLUDE_LABEL,
+  isSectionKey,
+  listRows,
+  packOrder,
   paginate,
+  PASTWORK_KEY,
   readiness,
   rfpSorted,
   STATUS_LABEL,
+  TEAM_KEY,
   type ItemStatus,
   type PackCtx,
   type PackItem,
@@ -52,9 +57,15 @@ import { useDemoStore, type UploadMeta } from '../state/store'
 import { useDocumentUpload, usePackActions } from '../live/feedback'
 import { useAuthoring } from '../live/authoring'
 import { PackDownloads } from '../live/PackDownloads'
+import { ItemFilePages, LivePackView } from '../live/PackFile'
+import { keySetSignature, orderSignature, packFileStore, usePackFile } from '../live/packFileState'
+import { usePackWork } from '../lib/packWork'
+import { usePackTeam } from '../lib/packTeam'
 import { SubmissionPanel } from '../live/SubmissionPanel'
 import { FactChips } from '../live/Questions'
 import { DraftEditor } from '../live/DraftEditor'
+import { PastWorkPanel } from './PastWorkPanel'
+import { TeamPanel } from './TeamPanel'
 import { factsUnread } from '../api/types'
 import { Button, Clamp, ClauseChip, Meter, Pill } from '../ui/primitives'
 import type { Tone } from '../ui/tones'
@@ -93,6 +104,31 @@ function StatusPill({ status }: { status: RowStatus }) {
 }
 
 const pageRange = (p?: Paged) => (p ? (p.start === p.end ? `p. ${p.start}` : `pp. ${p.start}–${p.end}`) : '')
+
+/** The line that says why a generated section's include switch does nothing (one list per page). */
+const FIXED_HINT_ID = 'pack-switch-past-work-hint'
+
+/** Why a generated section stays in the pack: its picks put it there, and only removing them takes it out. */
+const SECTION_FIXED: Record<string, { hint: string; packRow: string }> = {
+  [PASTWORK_KEY]: {
+    hint: 'Comes from Past work: the picked jobs go into the bid pack. Remove the picks there to take it out.',
+    packRow: 'Comes from Past work: remove the picks there to take it out of the pack.',
+  },
+  [TEAM_KEY]: {
+    hint: 'Comes from Team: the picked people go into the bid pack. Remove them there to take it out.',
+    packRow: 'Comes from Team: remove the picked people there to take it out of the pack.',
+  },
+}
+
+/** Live: attaching or removing a file changes what a made bid pack file should hold, unless it puts the files back as they were. */
+function noteUploads(id: string, before: UploadMeta[], after: UploadMeta[]) {
+  packFileStore.change(
+    id,
+    'uploads',
+    keySetSignature(before.map((u) => u.key)),
+    keySetSignature(after.map((u) => u.key)),
+  )
+}
 // keys are document names now: escape each other character by its code so two ids never collide
 const optionId = (key: string) => `doc-opt-${key.replace(/[^a-z0-9]/gi, (c) => `_${c.charCodeAt(0).toString(16)}`)}`
 const isDesktop = () => window.matchMedia('(min-width: 1024px)').matches
@@ -183,8 +219,17 @@ function ListView({
   const { live } = useData()
   const packActions = usePackActions(id)
   const sendUpload = useLiveUpload(id)
+  // Live with a made file: page numbers are the file's own, so the list, the preview and the pack agree.
+  const madeFile = usePackFile(id).pdf
+  const pagesOf = (key: string, p?: Paged) => {
+    const row = live ? madeFile?.manifest.find((r) => r.key === key && r.startPage > 0) : undefined
+    return row ? (row.startPage === row.endPage ? `p. ${row.startPage}` : `pp. ${row.startPage}–${row.endPage}`) : pageRange(p)
+  }
   const toast = useToast()
-  const docs = useMemo(() => items.filter((i) => i.kind === 'doc'), [items])
+  // Live, with past work or people picked: each section is a row of its own, before the first row it stands in for.
+  const docs = useMemo(() => listRows(items), [items])
+  const workJobs = ctx.pastWork?.jobs.length ?? 0
+  const teamPeople = ctx.team?.members.length ?? 0
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string>(() => (docs.find((d) => d.status === 'missing') ?? docs[0])?.key ?? '')
@@ -209,6 +254,9 @@ function ListView({
   const sysKey = item?.generatedBy ? `sys:${item.generatedBy}` : undefined
   const previewItem = sysKey ? byKey.get(sysKey) : item
   const inPack = item ? order.includes(sysKey ?? item.key) : false
+  // A generated section (past work, team) leaves the pack when its picks are removed, not from here.
+  const fixed = SECTION_FIXED[sysKey ?? item?.key ?? '']
+  const fixedInPack = Boolean(fixed)
   const status = item ? rowStatus(item) : undefined
   const packed = previewItem ? pagedByKey.get(previewItem.key) : undefined
   // A document outside the pack still previews with its own page numbers.
@@ -233,7 +281,7 @@ function ListView({
   }
 
   const togglePack = () => {
-    if (!item) return
+    if (!item || fixedInPack) return
     const key = sysKey ?? item.key
     packActions.setOrder(inPack ? order.filter((k) => k !== key) : [...order, key], order)
     toast(inPack ? 'Removed from the bid pack.' : 'Added to the end of the bid pack.', 'ok')
@@ -244,7 +292,9 @@ function ListView({
     const key = nextUploadKey()
     rememberUpload(key, file)
     const meta: UploadMeta = { key, name: file.name, type: file.type, size: file.size, forKey: item.key }
+    const before = store.tender(id).pack?.uploads ?? []
     store.addUpload(id, meta)
+    if (live) noteUploads(id, before, [...before, meta])
     toast(`${file.name} attached to “${item.title}”.`, 'ok')
     // Live: the service stores it against the checklist row and reads its facts.
     if (live && item.kind === 'doc') sendUpload(meta, file, item.title)
@@ -321,9 +371,17 @@ function ListView({
                     {d.title}
                   </span>
                   <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-fg-subtle">
-                    <span className="truncate">{d.format ?? d.owner}</span>
-                    {p ? (
-                      <span className="shrink-0 font-mono text-fg-faint">· {pageRange(p)}</span>
+                    <span className="truncate">
+                      {d.key === PASTWORK_KEY
+                        ? `${workJobs} ${workJobs === 1 ? 'job' : 'jobs'} · from Past work`
+                        : d.key === TEAM_KEY
+                          ? `${teamPeople} ${teamPeople === 1 ? 'person' : 'people'} · from Team`
+                          : (d.format ?? d.owner)}
+                    </span>
+                    {d.generatedBy && isSectionKey(`sys:${d.generatedBy}`) ? (
+                      <span className="shrink-0 text-fg-faint">· {EXCLUDE_LABEL.generated}</span>
+                    ) : p ? (
+                      <span className="shrink-0 font-mono text-fg-faint">· {pagesOf(d.key, p)}</span>
                     ) : d.defaultOut && d.defaultOut !== 'generated' ? (
                       <span className="shrink-0 text-fg-faint">· {EXCLUDE_LABEL[d.defaultOut]}</span>
                     ) : null}
@@ -406,7 +464,8 @@ function ListView({
                     variant="primary"
                     onClick={() => {
                       packActions.setApproved([item.key], true)
-                      toast('Draft approved — the DRAFT watermark is gone from the pack.', 'ok')
+                      // live: the made file changes only when it is made again (and it has no DRAFT watermark)
+                      toast(live ? 'Draft approved. Update the bid pack file to include it.' : 'Draft approved — the DRAFT watermark is gone from the pack.', 'ok')
                     }}
                   >
                     <Check size={13} />
@@ -439,7 +498,13 @@ function ListView({
                       const u = item.upload
                       if (!u) return
                       forgetUpload(u.key)
+                      const before = store.tender(id).pack?.uploads ?? []
                       store.removeUpload(id, u.key)
+                      if (live) {
+                        noteUploads(id, before, before.filter((x) => x.key !== u.key))
+                        // the store drops a removed file from the order too
+                        if (order.includes(u.key)) packFileStore.change(id, 'order', orderSignature(order), orderSignature(order.filter((k) => k !== u.key)))
+                      }
                       toast('Attachment removed.', 'ok')
                     }}
                   >
@@ -471,7 +536,7 @@ function ListView({
                 </Button>
                 <span className="ml-auto flex items-center gap-2 text-xs text-fg-subtle">
                   {inPack ? (
-                    <span className="font-mono">{pageRange(packed)}</span>
+                    <span className="font-mono">{pagesOf(previewItem?.key ?? item.key, packed)}</span>
                   ) : item.defaultOut && item.defaultOut !== 'generated' ? (
                     EXCLUDE_LABEL[item.defaultOut]
                   ) : (
@@ -483,12 +548,20 @@ function ListView({
                     aria-checked={inPack}
                     aria-label="Include in the bid pack"
                     onClick={togglePack}
-                    className={`relative h-5 w-9 shrink-0 rounded-full transition ${inPack ? 'bg-brand' : 'bg-fill-4'}`}
+                    // still focusable, with the reason read out from the line below
+                    aria-disabled={fixedInPack || undefined}
+                    aria-describedby={fixedInPack ? FIXED_HINT_ID : undefined}
+                    className={`relative h-5 w-9 shrink-0 rounded-full transition ${inPack ? 'bg-brand' : 'bg-fill-4'}${fixedInPack ? ' cursor-not-allowed opacity-60' : ''}`}
                   >
                     <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${inPack ? 'left-[18px]' : 'left-0.5'}`} />
                   </button>
                 </span>
               </div>
+              {fixed && (
+                <p id={FIXED_HINT_ID} className="mt-2 text-[11px] text-fg-subtle">
+                  {fixed.hint}
+                </p>
+              )}
               {item.note && status !== 'missing' && <Clamp key={item.key} text={item.note} lines={2} className="mt-2 text-xs text-fg-subtle" />}
               {live && item.upload?.facts && factsUnread(item.upload.facts) && (
                 <div className="mt-2 rounded-lg border border-line-subtle bg-fill-1 px-2.5 py-2 text-xs text-fg-muted">
@@ -504,7 +577,14 @@ function ListView({
               )}
             </div>
             <div key={previewItem.key} className="scrollbar-themed min-h-0 flex-1 overflow-y-auto bg-fill-2 p-4">
-              <SinglePreview ctx={ctx} paged={shownPaged} total={packed ? ctx.total : shownPaged.end} />
+              {live ? (
+                // Live: the part's real pages from the made file; the in-browser preview until there is one.
+                <ItemFilePages slug={id} itemKey={previewItem.key}>
+                  <SinglePreview ctx={ctx} paged={shownPaged} total={packed ? ctx.total : shownPaged.end} />
+                </ItemFilePages>
+              ) : (
+                <SinglePreview ctx={ctx} paged={shownPaged} total={packed ? ctx.total : shownPaged.end} />
+              )}
             </div>
           </div>
         ) : (
@@ -576,7 +656,8 @@ function PackRow({
   onFocus: () => void
   onUp?: () => void
   onDown?: () => void
-  onRemove: () => void
+  /** Absent for a generated section (past work, team), which leaves the pack when its picks are removed. */
+  onRemove?: () => void
   onDragStart: () => void
   onDragEnd: () => void
 }) {
@@ -620,9 +701,15 @@ function PackRow({
         <button type="button" onClick={onDown} disabled={!onDown} aria-label={`Move ${item.title} down`} className="rounded p-1 text-fg-subtle hover:bg-fill-3 hover:text-fg disabled:opacity-30">
           <ChevronDown size={13} />
         </button>
-        <button type="button" onClick={onRemove} aria-label={`Remove ${item.title} from the pack`} className="rounded p-1 text-fg-subtle hover:bg-tone-danger-bg hover:text-tone-danger-fg">
-          <X size={13} />
-        </button>
+        {onRemove ? (
+          <button type="button" onClick={onRemove} aria-label={`Remove ${item.title} from the pack`} className="rounded p-1 text-fg-subtle hover:bg-tone-danger-bg hover:text-tone-danger-fg">
+            <X size={13} />
+          </button>
+        ) : (
+          <span className="inline-block w-[21px]">
+            <span className="sr-only">{(SECTION_FIXED[k] ?? SECTION_FIXED[PASTWORK_KEY]).packRow}</span>
+          </span>
+        )}
       </span>
     </Reorder.Item>
   )
@@ -683,7 +770,7 @@ function PackList({
             onFocus={() => onFocus(k)}
             onUp={i > 0 ? () => swap(i, i - 1) : undefined}
             onDown={i < draft.length - 1 ? () => swap(i, i + 1) : undefined}
-            onRemove={() => onCommit(draft.filter((x) => x !== k))}
+            onRemove={isSectionKey(k) ? undefined : () => onCommit(draft.filter((x) => x !== k))}
             onDragStart={() => {
               latest.current = draft
             }}
@@ -790,7 +877,7 @@ function PackView({
     .map((k) => byKey.get(k))
     .filter((i): i is PackItem => Boolean(i?.upload) && i?.status === 'attached' && !i?.upload?.type.startsWith('image/') && !i?.upload?.documentId)
   const excluded = items.filter((i) => !order.includes(i.key) && !(i.kind === 'doc' && i.generatedBy))
-  const docsIn = ctx.paged.filter((p) => p.item.kind !== 'sys').length
+  const docsIn = ctx.paged.filter((p) => p.item.kind !== 'sys' || isSectionKey(p.item.key)).length
   const setOrder = packActions.setOrder
   const commit = useCallback((next: string[]) => setOrder(next, order), [setOrder, order])
   const fileName = packFileName(bundle.feed.referenceNo)
@@ -1005,7 +1092,9 @@ function PackView({
             const key = nextUploadKey()
             rememberUpload(key, f)
             const meta: UploadMeta = { key, name: f.name, type: f.type, size: f.size }
+            const before = store.tender(id).pack?.uploads ?? []
             store.addUpload(id, meta)
+            if (live) noteUploads(id, before, [...before, meta])
             pendingScroll.current = key
             commit([...order, key])
             toast(`${f.name} added to the end of the pack.`, 'ok')
@@ -1028,7 +1117,7 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
   const [packFocus, setPackFocus] = useState<string | null>(null)
   const [job, setJob] = useState<Job | null>(null)
   const pack = store.tender(id).pack
-  const { company, experience, live, getExtras, brandLogo } = useData()
+  const { company, experience, live, getExtras, getSummary, brandLogo } = useData()
   const serverPack = live ? getExtras(id)?.pack : undefined
 
   const serverUploads = serverPack?.uploads
@@ -1039,14 +1128,31 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
       authored.map((a) => [a.key, { key: a.key, typeId: a.typeId, title: a.title, pages: a.pages, approved: a.status === 'approved', version: a.version, content: a.content }]),
     )
   }, [authored])
-  const items = useMemo(() => buildItems(bundle, company.repository, pack, serverUploads, drafts), [bundle, company, pack, serverUploads, drafts])
+  // Live: the jobs picked in Past work, and the people picked in Team, each go into the pack as one
+  // section (the rows a section stands in for read "Generated in the pack").
+  const work = usePackWork(id, live)
+  const pastWork = live && work.jobs.length > 0
+  const people = usePackTeam(id, live)
+  const team = live && people.members.length > 0
+  const items = useMemo(
+    () => buildItems(bundle, company.repository, pack, serverUploads, drafts, pastWork, team),
+    [bundle, company, pack, serverUploads, drafts, pastWork, team],
+  )
   const authoring = useAuthoring(id)
   const byKey = useMemo(() => new Map(items.map((i) => [i.key, i])), [items])
-  const order = useMemo(() => (pack?.order ?? defaultOrder(items)).filter((k) => byKey.has(k)), [pack?.order, items, byKey])
+  const savedOrder = pack?.order
+  const order = useMemo(() => packOrder(items, { order: savedOrder }), [items, savedOrder])
   const { paged, total } = useMemo(() => paginate(order, byKey, bundle), [order, byKey, bundle])
   const pagedByKey = useMemo(() => new Map(paged.map((p) => [p.item.key, p])), [paged])
   const logo = live && brandLogo ? logoUrl() : undefined
-  const ctx = useMemo<PackCtx>(() => ({ bundle, company, experience, paged, total, logoUrl: logo }), [bundle, company, experience, paged, total, logo])
+  const shownWork = pastWork ? work : undefined
+  const shownTeam = team ? people : undefined
+  const ctx = useMemo<PackCtx>(
+    () => ({ bundle, company, experience, paged, total, logoUrl: logo, pastWork: shownWork, team: shownTeam }),
+    [bundle, company, experience, paged, total, logo, shownWork, shownTeam],
+  )
+  // Live: drafts, stored uploads and a new analysis that change after the file was made are watched
+  // for every tender from the first load (useWatchPackInputs, beside the data provider).
   const done = useCallback(() => setJob(null), [])
 
   // Live: a browser with no local pack edits starts from the pack the service mirrored from feedback.
@@ -1055,7 +1161,8 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
     if (!live || hydrated.current || !serverPack) return
     hydrated.current = true
     if (pack?.order || pack?.approved?.length) return
-    const known = serverPack.order.filter((k) => byKey.has(k))
+    // A generated section keeps its place even before its picks have loaded (packOrder ignores it until then).
+    const known = serverPack.order.filter((k) => byKey.has(k) || isSectionKey(k))
     if (known.length) store.setPackOrder(id, known)
     if (serverPack.approved.length) store.setApproved(id, serverPack.approved, true)
   }, [live, serverPack, pack, byKey, store, id])
@@ -1068,8 +1175,16 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
   const docs = items.filter((i) => i.kind === 'doc')
   const readyCount = docs.filter((d) => READY.includes(rowStatus(d))).length
   const missingCount = docs.filter((d) => d.status === 'missing').length
-  // Live: changes whenever the pack the service would split / check changes (order, approvals, drafts).
-  const packVersion = `${order.length}:${items.filter((i) => i.status === 'approved').length}:${authored?.map((a) => `${a.key}@${a.version}`).join(',') ?? ''}`
+  // Live: changes whenever what the service checks changes (a new analysis, what is in the pack, approvals, drafts, stored files, past-work jobs, picked people).
+  const packVersion = JSON.stringify([
+    live ? (getSummary(id)?.reportVersion ?? null) : null,
+    [...order].sort(),
+    items.filter((i) => i.status === 'approved').map((i) => i.key),
+    authored?.map((a) => `${a.key}@${a.version}`) ?? [],
+    Object.keys(serverUploads ?? {}).sort(),
+    work.jobs.map((j) => j.jobId),
+    people.members.map((m) => m.personId),
+  ])
 
   const setView = (next: 'list' | 'pack', focus?: string) => {
     setPackFocus(focus ?? null)
@@ -1129,10 +1244,16 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
     </div>
   )
 
-  return (
-    <div>
-      {header}
-      {live && <SubmissionPanel slug={id} items={items} order={order} version={packVersion} />}
+  // Live: the checklist, Past work and Team, kept mounted across a view switch (Past work and Team publish the picks the pack reads).
+  const panels = live ? (
+    <div key="panels" className={view === 'pack' ? 'mt-4' : undefined}>
+      <SubmissionPanel slug={id} items={items} order={order} version={packVersion} />
+      <PastWorkPanel tenderId={id} />
+      <TeamPanel tenderId={id} />
+    </div>
+  ) : null
+  const body = (
+    <Fragment key="body">
       {view === 'list' ? (
         <ListView
           items={items}
@@ -1146,6 +1267,21 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
           openPack={(focus) => setView('pack', focus)}
           onPrint={setJob}
         />
+      ) : live ? (
+        // Live: the file HIVE made, once there is one; the builder below stays one click away (Arrange).
+        <LivePackView slug={id} focus={packFocus}>
+          <PackView
+            items={items}
+            byKey={byKey}
+            order={order}
+            pagedByKey={pagedByKey}
+            ctx={ctx}
+            bundle={bundle}
+            initialFocus={packFocus}
+            onPrint={setJob}
+            busy={job !== null}
+          />
+        </LivePackView>
       ) : (
         <PackView
           items={items}
@@ -1159,6 +1295,14 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
           busy={job !== null}
         />
       )}
+    </Fragment>
+  )
+
+  return (
+    <div>
+      {header}
+      {/* Live, Bid pack view: the file and its strip come first, the panels under it (keyed, so moving them keeps their state). */}
+      {live && view === 'pack' ? [body, panels] : [panels, body]}
       <PrintHost job={job} ctx={ctx} onDone={done} />
     </div>
   )

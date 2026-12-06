@@ -8,7 +8,7 @@ import type { PackState, UploadMeta } from '../state/store'
  * Pure functions only — the components live in ./Pages.tsx and the tab.
  */
 
-export type SysId = 'cover' | 'letter' | 'index' | 'compliance'
+export type SysId = 'cover' | 'letter' | 'index' | 'compliance' | 'pastwork' | 'team'
 export type ItemStatus = 'ready' | 'draft' | 'approved' | 'missing' | 'attached' | 'generated'
 export type ExcludeReason = 'post-award' | 'separate' | 'not-applicable' | 'whole-pack' | 'generated'
 
@@ -225,7 +225,18 @@ const SYS_TITLE: Record<SysId, string> = {
   letter: 'Covering letter',
   index: 'Index',
   compliance: 'Compliance sheet',
+  pastwork: 'Experience: work orders and completion certificates',
+  team: 'Proposed team and CVs',
 }
+
+/** The past-work section: one item standing in for every experience row it folds (see `buildItems`). */
+export const PASTWORK_KEY = 'sys:pastwork'
+/** The team section: one item standing in for every row that asks for the team or CVs (see `buildItems`). */
+export const TEAM_KEY = 'sys:team'
+
+/** The generated sections that stand in for checklist rows; they sort with the documents, not with the generated pages. */
+const SECTION_KEYS: readonly string[] = [PASTWORK_KEY, TEAM_KEY]
+export const isSectionKey = (key: string): boolean => SECTION_KEYS.includes(key)
 
 const notSpecified = (v?: string) => !v || /^not specified/i.test(v.trim())
 
@@ -258,6 +269,32 @@ export const WORK_ORDERS_PER_PAGE = 7
 
 export function isDataSheet(row: DocumentChecklistRow): boolean {
   return /data sheet|form b|experience|similar[- ]work|proofs|work orders|project/i.test(row.document) && !!row.repositoryId?.startsWith('work-details')
+}
+
+// A row's title that asks for the proposed team or its CVs: CV, curriculum vitae, resume, key
+// personnel, team details / composition ("manpower details with CVs" reads through its "CVs").
+// Manpower lists, payroll declarations and offer letters are not CVs and stay rows of their own, as
+// does a row that only mentions a team ("undertaking that the core team will not change"). The same
+// expression as `_TEAM_ROW` in hive_intel/bidpack/model.py, so the screen and the file fold the same
+// rows. Python's `\b` is Unicode-aware ("résumé" ends on a word character) and JavaScript's is
+// ASCII-only, so the word edges are spelled out as look-arounds over letters, digits and "_".
+const WORD_CHAR = '[\\p{L}\\p{N}_]'
+const wordAt = (body: string) => `(?<!${WORD_CHAR})(?:${body})(?!${WORD_CHAR})`
+const TEAM_ROW = new RegExp(
+  [
+    wordAt('cvs?'),
+    'curriculum vitae',
+    wordAt('r[eé]sum[eé]s?'),
+    'key personnel',
+    wordAt('team (?:details|composition)'),
+    wordAt('(?:details|composition) of (?:the )?(?:proposed )?team'),
+  ].join('|'),
+  'iu',
+)
+
+/** A checklist row the team section stands in for (when it has nothing of its own). Mirrors `is_team_row`. */
+export function isTeamRow(row: DocumentChecklistRow): boolean {
+  return TEAM_ROW.test(row.document)
 }
 
 /** Pages of a stored attachment the pack embeds after its divider sheet (0 when unknown or local only). */
@@ -293,6 +330,18 @@ export function docKeys(rows: DocumentChecklistRow[]): string[] {
 /**
  * Every item the pack can contain, in checklist order, with live statuses. `serverUploads` (live
  * mode: files the service stored per checklist document) fill rows this browser has no upload for.
+ *
+ * `pastWork` (live mode: the reviewer's picked jobs are available) adds the past-work section
+ * (`sys:pastwork`): one item that stands in for every experience row with nothing of its own (a
+ * work-register data sheet with no attached file and no authored document), which become
+ * "generated in the pack" exactly like the covering-letter row. Off (the default), nothing changes.
+ * Mirrors `build_items(past_work=...)` in hive_intel/bidpack/model.py.
+ *
+ * `team` (live mode: the reviewer's picked people are available) adds the team section
+ * (`sys:team`) the same way: one item, after the past-work section, standing in for every row that
+ * asks for the team or CVs (`isTeamRow`) and has nothing of its own (no attached file, no authored
+ * document, not already left out or folded into past work). Off (the default), nothing changes.
+ * Mirrors `build_items(team=...)`.
  */
 export function buildItems(
   bundle: TenderBundle,
@@ -300,6 +349,8 @@ export function buildItems(
   pack: PackState | undefined,
   serverUploads?: ServerPack['uploads'],
   drafts?: Map<string, DraftInfo>,
+  pastWork = false,
+  team = false,
 ): PackItem[] {
   const approved = new Set(pack?.approved ?? [])
   const uploads = pack?.uploads ?? []
@@ -315,12 +366,22 @@ export function buildItems(
   const letterRow = rows.find((r) => classify(r).generatedBy === 'letter')
   const complianceRow = rows.find((r) => classify(r).generatedBy === 'compliance')
 
+  const folded: Record<'pastwork' | 'team', DocumentChecklistRow[]> = { pastwork: [], team: [] }
   const docs: PackItem[] = rows.map((row, i) => {
     const key = keys[i]
-    const { out, generatedBy } = classify(row)
+    let { out, generatedBy } = classify(row)
     const repo = row.repositoryId ? repoById.get(row.repositoryId) : undefined
     const upload = attachedFor.get(key) ?? fromServer(row, key)
     const draft = drafts?.get(key)
+    if (pastWork && !out && !upload && !draft && isDataSheet(row)) {
+      out = 'generated'
+      generatedBy = 'pastwork'
+      folded.pastwork.push(row)
+    } else if (team && !out && !upload && !draft && isTeamRow(row)) {
+      out = 'generated'
+      generatedBy = 'team'
+      folded.team.push(row)
+    }
     let status: ItemStatus
     if (generatedBy) status = 'generated'
     else if (upload) status = 'attached'
@@ -396,28 +457,93 @@ export function buildItems(
       pages: 1 + attachedPages(u),
     }))
 
-  return [sys('cover'), sys('letter', letterRow), sys('index'), sys('compliance', complianceRow), ...docs, ...vaultExtras, ...uploadExtras]
+  // A generated section carries the folded row the tender asks for first (the first of equals) and the one format they share.
+  const section = (id: 'pastwork' | 'team'): PackItem => {
+    const rowsIn = folded[id]
+    const lead = rowsIn.reduce<DocumentChecklistRow | undefined>((best, r) => (!best || firstPage(r.requiredBy) < firstPage(best.requiredBy) ? r : best), undefined)
+    const formats = [...new Set(rowsIn.filter((r) => !notSpecified(r.formatAnnexure)).map((r) => r.formatAnnexure))]
+    return {
+      key: `sys:${id}`,
+      kind: 'sys',
+      sys: id,
+      title: SYS_TITLE[id],
+      format: formats.length === 1 ? formats[0] : undefined,
+      requiredBy: lead?.requiredBy,
+      owner: 'Generated by HIVE',
+      mandatory: rowsIn.length ? rowsIn.some((r) => r.mandatory) : undefined,
+      status: 'generated',
+      pages: 1,
+    }
+  }
+  const sections: PackItem[] = [...(pastWork ? [section('pastwork')] : []), ...(team ? [section('team')] : [])]
+
+  return [sys('cover'), sys('letter', letterRow), sys('index'), sys('compliance', complianceRow), ...sections, ...docs, ...vaultExtras, ...uploadExtras]
 }
 
-/** Kieth's default: generated pages first, then every in-scope document in RFP clause order. */
+/**
+ * The Documents list's rows (screen only, no Python twin): the checklist rows, each generated
+ * section (live: past work, team) as a row of its own before the first row it stands in for, or at
+ * the top when it stands in for none (past work before team). Without a section, the checklist
+ * rows as they are.
+ */
+export function listRows(items: PackItem[]): PackItem[] {
+  const rows = items.filter((i) => i.kind === 'doc')
+  const sections = items.filter((i) => isSectionKey(i.key))
+  if (!sections.length) return rows
+  const out = sections.filter((s) => !rows.some((r) => r.generatedBy === s.sys))
+  for (const r of rows) {
+    const s = sections.find((x) => x.sys === r.generatedBy)
+    if (s && !out.includes(s)) out.push(s)
+    out.push(r)
+  }
+  return out
+}
+
+/** Kieth's default: generated pages first, then every in-scope document (and the past-work and team sections) in RFP clause order. */
 export function defaultOrder(items: PackItem[]): string[] {
   const head = ['sys:cover', 'sys:letter', 'sys:index', 'sys:compliance']
   const docs = items
-    .filter((i) => i.kind === 'doc' && !i.defaultOut)
+    .filter((i) => (i.kind === 'doc' && !i.defaultOut) || isSectionKey(i.key))
     .map((i, n) => ({ key: i.key, p: firstPage(i.requiredBy), n }))
     .sort((a, b) => a.p - b.p || a.n - b.n)
     .map((x) => x.key)
   return [...head, ...docs]
 }
 
+/** Generated pages first, then the rest (the past-work and team sections with them) in RFP clause order. */
 export function rfpSorted(order: string[], byKey: Map<string, PackItem>): string[] {
-  const sys = order.filter((k) => k.startsWith('sys:'))
+  const sys = order.filter((k) => k.startsWith('sys:') && !isSectionKey(k))
   const rest = order
-    .filter((k) => !k.startsWith('sys:'))
+    .filter((k) => !k.startsWith('sys:') || isSectionKey(k))
     .map((k, n) => ({ k, p: firstPage(byKey.get(k)?.requiredBy), n }))
     .sort((a, b) => a.p - b.p || a.n - b.n)
     .map((x) => x.k)
   return [...sys, ...rest]
+}
+
+/**
+ * The pack's order: the saved order (or Kieth's default), known keys only. With the past-work or
+ * team section, a saved order from before it existed (or one that still names a row it now stands
+ * in for) gets the section in place of the first such row, else last (past work before team): the
+ * reviewer drops a section by removing its picks, not by leaving it out of the order. Mirrors
+ * `pack_order` in model.py.
+ */
+export function packOrder(items: PackItem[], pack: PackState | undefined): string[] {
+  const byKey = new Map(items.map((i) => [i.key, i]))
+  const order = pack?.order
+  // `??`, not `||`: a saved empty order stays empty
+  if (order == null) return defaultOrder(items).filter((k) => byKey.has(k))
+  const sections = SECTION_KEYS.filter((k) => byKey.has(k))
+  if (!sections.length) return order.filter((k) => byKey.has(k))
+  // a folded row's key → the section that stands in for it
+  const standIn = new Map(items.flatMap((i) => (i.generatedBy && isSectionKey(`sys:${i.generatedBy}`) ? [[i.key, `sys:${i.generatedBy}`] as const] : [])))
+  const out: string[] = []
+  for (const saved of order) {
+    const k = standIn.get(saved) ?? saved
+    if (byKey.has(k) && !out.includes(k)) out.push(k)
+  }
+  for (const k of sections) if (!out.includes(k)) out.push(k)
+  return out
 }
 
 export interface Paged {
@@ -477,6 +603,66 @@ export interface PackCtx {
   total: number
   /** Live mode: the company logo the service serves for the letterhead (absent = wordmark only). */
   logoUrl?: string
+  /** Live mode: the picked past jobs the past-work section encloses (drawn on its preview page). */
+  pastWork?: PastWorkPreview
+  /** Live mode: the picked people the team section holds (its team table is drawn only when this is given). */
+  team?: TeamPreview
+}
+
+/**
+ * One past job the past-work section encloses: only lines fit to print (`WorkProof` in
+ * hive_intel/bidpack/house_types.py), never the picker's reasons, warnings or notes.
+ */
+export interface PastWorkJobLine {
+  jobId: string
+  client: string
+  /** Nature of work, as the picker titles it. */
+  title: string
+  /** "WO No. X dated 08.06.2026", either half alone, or "". */
+  orderRef: string
+  /** "Rs 77,50,000 (excl. GST)" as the service prints it, or "". */
+  value: string
+  /** "part of a composite work order of …", or "". */
+  valueNote: string
+  /** "Completion certificate dated 21.10.2026" when one is enclosed, else "". */
+  certificate: string
+}
+
+/** The jobs offered against one requirement of the tender (`WorkGroup`). */
+export interface PastWorkGroupLine {
+  requirement: string
+  clause: string
+  jobIds: string[]
+}
+
+/** The past-work section as the browser knows it before the file is made. */
+export interface PastWorkPreview {
+  groups: PastWorkGroupLine[]
+  /** Every enclosed job once, in enclosure order. */
+  jobs: PastWorkJobLine[]
+}
+
+/**
+ * One person in the team section: a row of its team table, lines fit to print only (`TeamMember`
+ * in hive_intel/bidpack/house_types.py), never the picker's reasons, warnings, bid history or notes.
+ */
+export interface TeamMemberLine {
+  personId: string
+  name: string
+  /** The role's wording, as the tender words it (or as the reviewer edited it). */
+  position: string
+  /** Current designation, or "". */
+  designation: string
+  /** The highest degree as the listing gives it, or "". */
+  qualification: string
+  /** Years counted to the bid date as the team table prints them ("12", "12+" for a part year), or "" when unknown. */
+  years: string
+}
+
+/** The team section as the browser knows it before the file is made. */
+export interface TeamPreview {
+  /** Every picked person once, in the order the section holds them. */
+  members: TeamMemberLine[]
 }
 
 export type PageMode = 'screen' | 'print' | 'word'
@@ -534,7 +720,10 @@ const EVIDENCE_TOPICS: [RegExp, RegExp][] = [
  */
 export function evidenceFor(c: ComplianceRow, paged: Paged[]): Paged | undefined {
   const docs = paged.filter((p) => p.item.sys !== 'cover' && p.item.sys !== 'index' && p.item.sys !== 'compliance')
+  // with the past-work section in the pack, work-register evidence points at it
+  const work = docs.find((p) => p.item.sys === 'pastwork')
   for (const ref of c.evidenceRefs) {
+    if (work && Object.hasOwn(WORK_REGISTER_CATEGORY, ref)) return work
     const hit = docs.find((p) => p.item.repo?.id === ref || p.item.row?.repositoryId === ref)
     if (hit) return hit
   }

@@ -213,13 +213,40 @@ export interface DocumentsListing {
 
 export type PackFormat = 'pdf' | 'docx'
 
+/** A part of a manifest entry: one past job's files inside the past-work section, or one person inside the team section. */
+export interface PackManifestChild {
+  title: string
+  startPage: number
+  endPage: number
+}
+
 export interface PackManifestEntry {
   key: string
   title: string
   startPage: number
   endPage: number
-  /** True when the item's own file bytes were embedded (else a cover page only). */
+  /** True when the item's own file bytes were embedded. Otherwise a typed page: a form, a page HIVE
+   *  wrote, or (house pack) a "To be inserted" page; an older file printed a cover page only. */
   attached: boolean
+  /** House pack: the past-work jobs, or the team's people, inside the section (absent on older files). */
+  children?: PackManifestChild[]
+}
+
+/** "final" when nothing is left to insert, approve or fill; "review" otherwise (every page carries a review tag). */
+export type PackCopy = 'final' | 'review'
+
+/** An item whose content is not in the file yet; it prints as a "To be inserted" page. */
+export interface PackToInsert {
+  key: string
+  title: string
+  /** Plain words: "No file attached", "Not drafted yet", "Original not in the vault". */
+  reason: string
+}
+
+/** A requirement the compliance statement does not claim. */
+export interface PackOpenPoint {
+  requirement: string
+  status: string
 }
 
 export interface PackPdfFile {
@@ -227,6 +254,16 @@ export interface PackPdfFile {
   pages: number
   bytes: number
   manifest: PackManifestEntry[]
+  // House pack build: every field below is absent on a file made before it.
+  copy?: PackCopy
+  toInsert?: PackToInsert[]
+  openPoints?: PackOpenPoint[]
+  /** For the screen, never printed: what keeps the file from final, a job left out, … */
+  notes?: string[]
+  /** The past-work section: enclosed jobs and the pages they take; null when the file has none. */
+  pastWork?: { jobs: number; pages: number } | null
+  /** The team section: people in it and the pages their CVs and certificates take; null when the file has none. */
+  team?: { people: number; pages: number } | null
 }
 
 export interface PackDocxFile {
@@ -266,7 +303,9 @@ export type ChecklistKind =
   | 'physical_original'
   | 'blank'
   | 'unembedded'
-    | 'approval'
+  /** A requirement the bid pack file's compliance statement leaves out until its proof is in the file. */
+  | 'compliance'
+  | 'approval'
   | 'separate'
 
 export interface ChecklistItem {
@@ -642,3 +681,440 @@ export const ARCHIVE_DETAIL = {
   /** 503 and a status reason: the service's connection pool is full. Inline and retryable. */
   busy: 'archive busy, retry shortly',
 } as const
+
+// ── Past work (proof of previous work picked from the archive's job records) ──
+// Money arrives preformatted in `ProofPrintValue.text`; the numbers beside it are for sorting
+// and checks only. A Decimal may arrive as a JSON number or a numeric string; lib/pastWork.ts
+// reads both.
+
+/** How strongly an order shows a kind of work; only the first two qualify a job. */
+export type JobEvidence = 'line-item' | 'named-in-scope' | 'mentioned'
+/** "yes": every hard condition holds with known values; "unverified": a needed value or date is unknown. */
+export type ProofMeets = 'yes' | 'unverified' | 'no'
+/** Whether the minimum value applies to the matched service or to the whole order. */
+export type ProofValueScope = 'service' | 'order'
+
+/** The filter behind one criterion (the service's ProofSpec, camelCase). `since` is "YYYY-MM-DD". */
+export interface ProofSpec {
+  label: string
+  /** Any-of; [] = any kind of work. */
+  families: string[]
+  minValueInr: number | null
+  valueScope: ProofValueScope
+  since: string | null
+  /** The end of the period the tender counts ("last 3 years ending 31.03.2026"), read by the service; never edited here. */
+  until?: string | null
+  /** [] = any client. */
+  clientTypes: string[]
+  /** Works the buyer asks for; null when the text names no number. */
+  count: number | null
+  needsCertificate: boolean
+  keywords: string[]
+}
+
+/**
+ * The filter as a PUT sends it: every field the reviewer can edit, never `label` (the tender's
+ * wording, which the service derives itself and caps in length).
+ */
+export type ProofSpecInput = Omit<ProofSpec, 'label' | 'until'>
+
+export interface PastJobService {
+  family: string
+  evidence: JobEvidence | string
+  whatWasDone: string | null
+  valueInr: number | null
+  valueBasis: string | null
+  valueAsWritten: string | null
+  page: number | null
+  addedByCheck: boolean
+}
+
+export interface PastJobFile {
+  sha256: string
+  fileName: string
+  part: number
+  pages: string | null
+  docKind: string | null
+  isPrimary: boolean
+  /** The stored original's extension ("pdf"), when the service says. */
+  ext: string | null
+  /** The stored original (with #page=N for a PDF), or null when it is not stored. */
+  url: string | null
+}
+
+export interface PastJobCertificate {
+  sha256: string
+  fileName: string
+  kind: string | null
+  selfIssued: boolean
+  /** The job wire's key is `certDate` (a pick's certificate says `date`). */
+  certDate: string | null
+  familiesNamed: string[]
+  performanceRemark: string | null
+  match: 'strong' | 'probable' | string
+  url: string | null
+}
+
+/** A certificate printed inside one of the job's files: the order file unless `inFile` names another. */
+export interface EmbeddedCertificate {
+  kind: string | null
+  issuedBy: string | null
+  date: string | null
+  namesFamilies: string[]
+  page: number | null
+  /** The job file it is printed in (by file name); null when the service does not say. */
+  inFile: string | null
+}
+
+/** One past job (GET /api/archive/jobs/{id}, and `job` in every pick). */
+export interface PastJob {
+  jobId: string
+  client: string | null
+  clientShort: string | null
+  clientType: string
+  parent: string | null
+  endClient: string | null
+  addressedTo: string | null
+  jobTitle: string | null
+  eventName: string | null
+  orderNo: string | null
+  tenderRef: string | null
+  orderDate: string | null
+  periodStart: string | null
+  periodEnd: string | null
+  periodAsWritten: string | null
+  place: string | null
+  amountInr: number | null
+  amountBasis: string
+  amountAsWritten: string | null
+  amountPage: number | null
+  amountSure: boolean
+  amountComputed: number | null
+  amountFormula: string | null
+  scopeDetail: string | null
+  docKind: string | null
+  status: string
+  confidence: string
+  cautions: string[]
+  folderCategories: string[]
+  relatedGroup: string | null
+  inRegister: boolean
+  embeddedCertificate: EmbeddedCertificate | null
+  services: PastJobService[]
+  files: PastJobFile[]
+  certificates: PastJobCertificate[]
+}
+
+/** The service a pick was matched on. */
+export interface ProofPickService {
+  family: string
+  label: string
+  evidence: JobEvidence | string
+  whatWasDone: string | null
+  valueInr: number | null
+  page: number | null
+}
+
+/** The value to print for a pick. `text` is "" when there is none; `scope` "none" then. */
+export interface ProofPrintValue {
+  amountInr: number | null
+  basis: string
+  scope: 'service' | 'order' | 'none'
+  text: string
+  compositeNote: string | null
+}
+
+/** A job file and the page to open it at; `url` is the stored original opened there (null when not stored). */
+export interface ProofFileRef {
+  sha256: string
+  fileName: string
+  url: string | null
+  page: number | null
+}
+
+/** Where the proof sits: the order file and the page to open it at. */
+export type ProofOrderRef = ProofFileRef
+
+export interface ProofCertificateRef {
+  sha256: string
+  fileName: string
+  url: string | null
+  kind: string | null
+  date: string | null
+  match: 'strong' | 'probable' | string
+  namesService: boolean
+  /** The job's client (short name, else full) for a client certificate; null when self-issued or not known. */
+  issuedBy: string | null
+}
+
+export interface ProofPick {
+  job: PastJob
+  service: ProofPickService | null
+  score: number
+  title: string
+  value: ProofPrintValue
+  meets: ProofMeets
+  reasons: string[]
+  /** Short plain sentences, worst first as the service orders them. */
+  warnings: string[]
+  order: ProofOrderRef | null
+  certificate: ProofCertificateRef | null
+  certificateInOrderFile: boolean
+  /**
+   * The job file holding the certificate printed in the job's files (the order file, or another
+   * file of the job), opened at the certificate's page; null when there is none or the service
+   * found no such file. The service decides which file it is: the page never matches file names.
+   */
+  embeddedCertificateFile: ProofFileRef | null
+}
+
+export type PastWorkSource = 'eligibility' | 'evaluation'
+
+/** One experience criterion of a tender with its picks and the reviewer's saved choices. */
+export interface PastWorkCriterion {
+  /** First 16 hex of sha256 of `text`; the PUT path segment. */
+  key: string
+  source: PastWorkSource
+  text: string
+  pageClause: string
+  spec: ProofSpec
+  picks: ProofPick[]
+  alternatives: ProofPick[]
+  /**
+   * Jobs the buyer asks for, as the service counts them (the spec's count, else 1); 0 for context
+   * and for a requirement whose picks could not be worked out. From a service that does not send
+   * it, worked out the same way here.
+   */
+  needed: number
+  shortfall: number
+  /** Plain-word notes, e.g. why there is a shortfall. */
+  notes: string[]
+  /** Job ids the reviewer added (in order) and took out. */
+  pinned: string[]
+  removed: string[]
+  /** True when the reviewer changed the filter from what the tender text gave. */
+  edited: boolean
+  /** Jobs the picker looked at (0 for context); null from a service that predates it. */
+  considered: number | null
+  /**
+   * False for context: wording that names no kind of work, minimum value or count and has no saved
+   * choice. The picker is not run for it (no picks or alternatives, needed and shortfall 0) and the panel lists
+   * its text only. True from a service that predates the flag.
+   */
+  isRequirement: boolean
+}
+
+/** GET /api/tenders/{id}/past-work. */
+export interface PastWorkListing {
+  criteria: PastWorkCriterion[]
+}
+
+/**
+ * PUT /api/tenders/{id}/past-work/{key}. The demo always sends `spec`: the full edited spec (every
+ * editable field, so the saved overrides are complete; never `label`) or null when the filter is
+ * the tender's own. The service saves nothing when it cannot answer (503 / 504): a failed PUT
+ * changed nothing.
+ */
+export interface PastWorkChoiceInput {
+  pinned: string[]
+  removed: string[]
+  spec: ProofSpecInput | null
+}
+
+export interface JobFamilyFacet {
+  id: string
+  label: string
+  /** Jobs with strong evidence of this kind of work. */
+  jobs: number
+}
+
+export interface JobClientTypeFacet {
+  id: string
+  label: string
+  jobs: number | null
+}
+
+/** GET /api/archive/jobs/facets. */
+export interface JobFacets {
+  available: boolean
+  total: number
+  families: JobFamilyFacet[]
+  clientTypes: JobClientTypeFacet[]
+  firstYear: number | null
+  lastYear: number | null
+}
+
+/** The `detail` of the 503 the past-work endpoints answer while the job tables are not loaded. */
+export const PASTWORK_DETAIL = {
+  notLoaded: 'past work not loaded',
+} as const
+
+// ── Team for a bid (people and CVs picked for the roles a tender asks for) ──
+// GET / PUT /api/tenders/{id}/team. Staff privacy: these types hold only what the screen shows.
+// lib/team.ts copies these fields and nothing else out of an answer, so contact details, ID
+// numbers, dates of birth, family details or pay can never reach the screen even if an answer
+// carried them, and it keeps only documents of kind cv, qualification or experience. Every field
+// is optional on the wire; the reader fills the defaults.
+
+/** The `detail` of the 503 the team endpoints answer while the people tables are not loaded (`ArchivePeopleMissing`). */
+export const TEAM_DETAIL = {
+  notLoaded: 'people not loaded',
+} as const
+
+/** How a person measures up to a role: "partly" when some asks are met and none is known to fail. */
+export type TeamMeets = 'yes' | 'partly' | 'no' | 'unverified'
+/** "tender": the tender names the role; "house": the team the company usually proposes for this kind of work. */
+export type TeamRoleSource = 'tender' | 'house'
+/** The degree levels a role can ask for (a person's own degree may also be school, diploma or doctorate). */
+export type TeamDegreeLevel = 'graduate' | 'postgraduate'
+
+/** A role family (fixed ids shared with the service, e.g. "team_leader"). */
+export interface TeamFamily {
+  id: string
+  label: string
+}
+
+/** The degree a role asks for: `text` as the tender states it; `field` the subject words, when it names one. */
+export interface TeamDegreeAsk {
+  level: TeamDegreeLevel | null
+  field: string | null
+  text: string
+}
+
+/** Years of experience counted to the bid date; `basis` says how in plain words (null `value`: could not be counted). */
+export interface TeamYears {
+  value: number | null
+  basis: string
+}
+
+/** A person's highest degree; `proofed` when a proof page of it is on file. */
+export interface TeamPersonDegree {
+  text: string
+  level: string | null
+  proofed: boolean
+}
+
+/** One past bid the person was proposed in (`month` "YYYY-MM-DD", the first of the month). */
+export interface TeamBidLine {
+  tender: string
+  month: string | null
+  role: string
+  /** The years that bid stated (a claim, not the record). */
+  years: number | null
+}
+
+export type TeamCvSource = 'file' | 'past bid' | 'none'
+
+/** Where the person's CV comes from; `url` opens the original on file (null when not stored). */
+export interface TeamCv {
+  source: TeamCvSource
+  url: string | null
+  pages: string | null
+}
+
+/** The only kinds of staff document the screen ever shows or links. */
+export type TeamDocKind = 'cv' | 'qualification' | 'experience'
+
+export interface TeamDoc {
+  kind: TeamDocKind
+  title: string
+  url: string | null
+  pages: string | null
+}
+
+/** A person picked for a role, or offered as an alternative. */
+export interface TeamPerson {
+  id: string
+  name: string
+  designation: string
+  department: string
+  location: string
+  /** On the company's current staff list. */
+  onStaffList: boolean
+  /** "folder": a staff card; "bids": known only from CVs in past bids. */
+  source: 'folder' | 'bids'
+  years: TeamYears
+  degree: TeamPersonDegree | null
+  meets: TeamMeets
+  /** What fits the role, in short plain sentences. */
+  reasons: string[]
+  /** For the screen only (never printed): not on the staff list, no CV, years not confirmed, … */
+  warnings: string[]
+  /** The reviewer added this person. */
+  pinned: boolean
+  /** Past bids the person was proposed in: how many, and the latest (up to 3). */
+  history: { count: number; last: TeamBidLine[] }
+  cv: TeamCv
+  docs: TeamDoc[]
+  /** How complete the staff record is: "high" | "medium" | "low". */
+  confidence: string
+}
+
+/** One role of the team with its picks, alternatives and the reviewer's saved changes. */
+export interface TeamRole {
+  /** Stable short hash of family and wording; names the role in a PUT. */
+  key: string
+  /** The tender's wording (fit to print). */
+  role: string
+  family: string
+  familyLabel: string
+  count: number
+  minYears: number | null
+  degree: TeamDegreeAsk | null
+  clause: string
+  source: TeamRoleSource
+  /** The reviewer changed the wording, count, minimum years, degree or family. */
+  edited: boolean
+  /** The reviewer added this role. */
+  added: boolean
+  /** Plain words, e.g. how a doubtful reading was taken. */
+  note: string
+  /** People the role needs (its count), as the service counts them. */
+  needed: number
+  /** Picked people who meet the role; null when the service does not say. */
+  covered: number | null
+  picks: TeamPerson[]
+  alternatives: TeamPerson[]
+  /** Person ids the reviewer added, in order (from the role's own list, else the picks marked pinned). */
+  pinned: string[]
+  /** Person ids the reviewer took out ([] when the service does not send them). */
+  removed: string[]
+}
+
+/** GET /api/tenders/{id}/team, and the answer of every PUT. */
+export interface TeamListing {
+  tenderId: string
+  /** The day the years are counted to ("YYYY-MM-DD"), when the service says. */
+  asOf: string | null
+  source: TeamRoleSource
+  note: string
+  families: TeamFamily[]
+  roles: TeamRole[]
+  /** Roles of the tender the reviewer removed, to put back. */
+  removedRoles: { key: string; role: string }[]
+}
+
+/** A role as a PUT sends it: every field the reviewer can change. */
+export interface TeamSpecInput {
+  role: string
+  family: string
+  count: number
+  minYears: number | null
+  degree: { level: TeamDegreeLevel | null; field: string | null } | null
+}
+
+/**
+ * PUT /api/tenders/{id}/team: one change per request, answered with the whole new listing. A
+ * role's choice is sent whole (pins in order, removals, and the edited spec, or null when the role
+ * keeps the tender's wording), as past work does; adding, removing and putting back a role name
+ * only that. A failed PUT saved nothing.
+ */
+export type TeamChoiceInput = TeamRoleChoice | { addRole: TeamSpecInput } | { removeRole: string } | { restoreRole: string }
+
+/** One role's whole choice: the people added (in order) and removed, and its edited spec (null: the tender's). */
+export interface TeamRoleChoice {
+  key: string
+  pinned: string[]
+  removed: string[]
+  spec: TeamSpecInput | null
+}

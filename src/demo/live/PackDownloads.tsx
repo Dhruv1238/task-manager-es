@@ -2,35 +2,36 @@ import { useId, useState } from 'react'
 import { ChevronDown, ExternalLink, FileDown, FileText, LoaderCircle } from 'lucide-react'
 import { packFileUrl } from '../api/client'
 import type { PackFormat, PackManifestEntry } from '../api/types'
-import { fmtDateTime } from '../lib/format'
+import { useData } from '../data/useData'
 import { Button, Pill } from '../ui/primitives'
-import { useTenderExtras } from './feedback'
 import { FORMAT_LABEL, usePackDownload } from './packOutcome'
+import { fileSize as size, madeLabel, partLabel, usePackFile } from './packFileState'
 
 const BUTTON_LABEL: Record<PackFormat, string> = { pdf: 'Download PDF', docx: 'Download Word' }
 
-function pageSpan(e: PackManifestEntry): string {
+function pageSpan(e: Pick<PackManifestEntry, 'startPage' | 'endPage'>): string {
   return e.startPage === e.endPage ? `p. ${e.startPage}` : `pp. ${e.startPage}–${e.endPage}`
 }
 
-function size(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return ''
-  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
-}
-
 /**
- * Live mode only: the bid pack rendered by the HIVE service. The buttons
- * generate the file and open it in a new tab; the line under them shows the
- * latest generated files with the PDF's page manifest.
+ * Live mode only: the bid pack rendered by the HIVE service. The buttons open
+ * the file in a new tab (made again first unless the one shown was made in
+ * this session from the pack as it stands); the line under them shows the
+ * latest files and what the PDF holds, in plain words.
  */
-export function PackDownloads({ slug }: { slug: string }) {
-  const { packFiles } = useTenderExtras(slug)
+export function PackDownloads({ slug, contentsOpen = false }: { slug: string; /** The contents list starts open (tests). */ contentsOpen?: boolean }) {
   const { busy, download } = usePackDownload(slug)
-  const [showManifest, setShowManifest] = useState(false)
+  const { clockFrozen } = useData()
+  // the bid pack view's "Update the file" makes the same files: one at a time
+  const file = usePackFile(slug)
+  const making = file.busy
+  const packFiles = file.files
+  const [showManifest, setShowManifest] = useState(contentsOpen)
   const listId = useId()
   const pdf = packFiles?.pdf ?? null
   const docx = packFiles?.docx ?? null
   const manifest = pdf?.manifest ?? []
+  const made = madeLabel(packFiles?.generatedAt, { madeHere: file.madeHere, clockFrozen })
 
   return (
     <>
@@ -40,7 +41,7 @@ export function PackDownloads({ slug }: { slug: string }) {
             key={fmt}
             size="sm"
             variant={fmt === 'pdf' ? 'primary' : 'secondary'}
-            disabled={busy !== null}
+            disabled={busy !== null || making}
             aria-busy={busy === fmt}
             onClick={() => void download(fmt)}
             title={
@@ -59,7 +60,7 @@ export function PackDownloads({ slug }: { slug: string }) {
           <>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span>
-                Generated {fmtDateTime(packFiles.generatedAt)}
+                {made ? `Bid pack file ${made}` : 'Latest bid pack file'}
                 {pdf ? ` · ${pdf.pages} pages` : ''}
               </span>
               {pdf && (
@@ -84,39 +85,42 @@ export function PackDownloads({ slug }: { slug: string }) {
                   aria-controls={listId}
                   className="inline-flex items-center gap-1 font-medium text-fg-muted hover:text-fg"
                 >
-                  Manifest · {manifest.length}
+                  Contents · {manifest.length}
                   <ChevronDown size={12} className={`transition ${showManifest ? 'rotate-180' : ''}`} />
                 </button>
               )}
             </div>
             {showManifest && manifest.length > 0 && (
               <ol id={listId} className="scrollbar-themed mt-2 max-h-72 overflow-y-auto rounded-xl border border-line-subtle bg-fill-1">
-                {manifest.map((e) => (
-                  <li key={e.key} className="flex min-w-0 items-center gap-3 border-t border-line-subtle px-3 py-1.5 first:border-t-0">
-                    <span className="w-24 shrink-0 font-mono text-[11px] text-fg-faint">{pageSpan(e)}</span>
-                    <span className="min-w-0 flex-1">
-                      <span className="line-clamp-1 text-xs font-medium text-fg-muted" title={e.title}>
+                {manifest.map((e) => {
+                  const part = partLabel(e.key, e.attached, file.pdf)
+                  return (
+                  <li key={e.key} className="border-t border-line-subtle first:border-t-0">
+                    <div className="flex min-w-0 items-center gap-3 px-3 py-1.5">
+                      <span className="w-24 shrink-0 font-mono text-[11px] text-fg-faint">{pageSpan(e)}</span>
+                      <span className="line-clamp-1 min-w-0 flex-1 text-xs font-medium text-fg-muted" title={e.title}>
                         {e.title}
                       </span>
-                      <span className="block truncate font-mono text-[10px] text-fg-faint" title={e.key}>
-                        {e.key}
-                      </span>
-                    </span>
-                    {e.key.startsWith('sys:') ? (
-                      <Pill tone="brandtone" size="xs">
-                        generated
+                      <Pill tone={part.tone} size="xs">
+                        {part.label}
                       </Pill>
-                    ) : e.attached ? (
-                      <Pill tone="success" size="xs">
-                        file embedded
-                      </Pill>
-                    ) : (
-                      <Pill tone="neutral" size="xs">
-                        cover page
-                      </Pill>
+                    </div>
+                    {/* House pack: the past jobs inside the past-work section. */}
+                    {(e.children ?? []).length > 0 && (
+                      <ol className="pb-1.5">
+                        {(e.children ?? []).map((c, i) => (
+                          <li key={`${i}:${c.startPage}`} className="flex min-w-0 items-center gap-3 py-0.5 pl-9 pr-3">
+                            <span className="w-24 shrink-0 font-mono text-[10.5px] text-fg-faint">{pageSpan(c)}</span>
+                            <span className="line-clamp-1 min-w-0 flex-1 text-[11px] text-fg-subtle" title={c.title}>
+                              {c.title}
+                            </span>
+                          </li>
+                        ))}
+                      </ol>
                     )}
                   </li>
-                ))}
+                  )
+                })}
               </ol>
             )}
           </>

@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
-import { Check, ChevronDown, Gavel, LoaderCircle, Package, Paperclip, PenLine, Scissors, Stamp, TextCursorInput } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ChevronDown, LoaderCircle } from 'lucide-react'
 import { fetchChecklist } from '../api/client'
-import type { ChecklistKind, SubmissionChecklist } from '../api/types'
+import type { SubmissionChecklist } from '../api/types'
+import { CHECKLIST_WAIT_MS, checklistGroups, KIND_META } from './checklist'
 import { useData } from '../data/useData'
 import type { PackItem } from '../pack/model'
 import { useTenderExtras } from './feedback'
@@ -34,18 +35,6 @@ function Section({ title, hint, children }: { title: string; hint?: ReactNode; c
   )
 }
 
-const KIND_ORDER: ChecklistKind[] = ['sign_every_page', 'stamp_paper', 'notary', 'physical_original', 'blank', 'unembedded', 'approval', 'separate']
-const KIND_META: Record<ChecklistKind, { label: string; icon: typeof PenLine }> = {
-  sign_every_page: { label: 'Signatures', icon: PenLine },
-  stamp_paper: { label: 'Stamp paper', icon: Stamp },
-  notary: { label: 'Notary', icon: Gavel },
-  physical_original: { label: 'Originals to send', icon: Package },
-  blank: { label: 'Blanks to fill', icon: TextCursorInput },
-  unembedded: { label: 'Files to insert', icon: Paperclip },
-  approval: { label: 'Approvals', icon: Check },
-  separate: { label: 'Submitted separately', icon: Scissors },
-}
-
 function ChecklistBlock({ slug, items, version }: { slug: string; items: PackItem[]; version: string }) {
   const { patchExtras } = useData()
   const { checklist } = useTenderExtras(slug)
@@ -57,12 +46,15 @@ function ChecklistBlock({ slug, items, version }: { slug: string; items: PackIte
     return (k: string) => byKey.get(k) ?? k
   }, [items])
 
+  // At once on the first read; after a pack edit, once edits pause, with a superseded check dropped.
+  const firstRead = useRef(true)
   useEffect(() => {
     let cancelled = false
+    const ctl = new AbortController()
     const run = async () => {
       setLoading(true)
       try {
-        const res: SubmissionChecklist = await fetchChecklist(slug)
+        const res: SubmissionChecklist = await fetchChecklist(slug, { signal: ctl.signal })
         if (cancelled) return
         patchExtras(slug, (x) => ({ ...x, checklist: res }))
         setError(null)
@@ -72,23 +64,22 @@ function ChecklistBlock({ slug, items, version }: { slug: string; items: PackIte
         if (!cancelled) setLoading(false)
       }
     }
-    void run()
+    // (marked read only once it starts, so a mount the cleanup undoes, as StrictMode does, keeps the quick first read)
+    const timer = setTimeout(
+      () => {
+        firstRead.current = false
+        void run()
+      },
+      firstRead.current ? 0 : CHECKLIST_WAIT_MS,
+    )
     return () => {
       cancelled = true
+      clearTimeout(timer)
+      ctl.abort()
     }
   }, [slug, version, patchExtras])
 
-  const groups = useMemo(() => {
-    const list = checklist?.items ?? []
-    return KIND_ORDER.map((k) => ({ kind: k, rows: list.filter((i) => i.kind === k) })).filter((g) => g.rows.length > 0)
-  }, [checklist])
-
-  const total = checklist?.items.length ?? 0
-  const countsLine = checklist
-    ? KIND_ORDER.filter((k) => (checklist.counts[k] ?? 0) > 0)
-        .map((k) => `${checklist.counts[k]} ${KIND_META[k].label.toLowerCase()}`)
-        .join(' · ')
-    : ''
+  const { groups, total, countsLine } = useMemo(() => checklistGroups(checklist), [checklist])
 
   return (
     <Section title="Before you submit" hint={checklist ? (total ? plural(total, 'step') : 'nothing left to do by hand') : undefined}>

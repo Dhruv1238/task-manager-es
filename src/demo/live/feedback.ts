@@ -11,6 +11,7 @@ import type {
 import { NO_EXTRAS, useData, type TenderExtras } from '../data/useData'
 import { useDemoStore } from '../state/store'
 import { useToast } from '../ui/useToast'
+import { keySetSignature, orderSignature, packFileStore } from './packFileState'
 
 /**
  * Live mode's feedback loop: answering Kieth's open questions, attaching
@@ -168,6 +169,8 @@ export function usePackActions(id: string) {
     (next: string[] | undefined, prev: string[], reset?: string[]) => {
       store.setPackOrder(id, next)
       if (!live) return
+      // a made bid pack file no longer matches, unless this puts the order back (see live/packFileState.ts)
+      packFileStore.change(id, 'order', orderSignature(prev), orderSignature(next ?? reset ?? prev))
       if (!next) {
         send([{ kind: 'reorder', payload: { order: reset ?? [], reset: true } }])
         return
@@ -188,11 +191,19 @@ export function usePackActions(id: string) {
 
   const setApproved = useCallback(
     (keys: string[], on: boolean) => {
+      const before = store.tender(id).pack?.approved ?? []
       store.setApproved(id, keys, on)
+      if (live) packFileStore.change(id, 'approved', keySetSignature(before), keySetSignature(approvedAfter(before, keys, on)))
       send(keys.map((k) => ({ kind: on ? 'approve' : 'unapprove', targetKey: k })))
     },
-    [store, id, send],
+    [store, id, send, live],
   )
 
   return { setOrder, setApproved }
+}
+
+/** The approved keys after approving (or taking back) `keys`. */
+export function approvedAfter(before: readonly string[], keys: readonly string[], on: boolean): string[] {
+  const drop = new Set(keys)
+  return on ? [...before, ...keys] : before.filter((k) => !drop.has(k))
 }
