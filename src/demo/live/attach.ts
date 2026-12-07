@@ -5,7 +5,9 @@ import { forgetUpload, nextUploadKey, rememberUpload } from '../pack/uploads'
 import { useDemoStore, type UploadMeta } from '../state/store'
 import type { PushToast } from '../ui/useToast'
 import { useToast } from '../ui/useToast'
-import { useDocumentUpload } from './feedback'
+import { readCheck, uploadChecks } from './attachCheck'
+import { insertAfter } from './docActions'
+import { useDocumentUpload, usePackActions } from './feedback'
 import { keySetSignature, orderSignature, packFileStore, usePackFile } from './packFileState'
 
 /**
@@ -76,8 +78,9 @@ export async function attachFile(d: AttachDeps, target: AttachTarget, file: File
   d.remember(key, file)
   const meta: UploadMeta = { key, name: file.name, type: file.type, size: file.size, forKey: target.key }
   const before = d.uploads()
-  // Live, "Replace file": the earlier file this browser attached gives way to the new one.
-  const old = d.live && target.upload && !target.upload.key.startsWith('srv:') ? target.upload : undefined
+  // "Replace file": the earlier file this browser attached gives way to the new one (a file the
+  // service stored is replaced there, by the document's name).
+  const old = target.upload && !target.upload.key.startsWith('srv:') ? target.upload : undefined
   if (old) {
     d.forget(old.key)
     d.remove(old.key)
@@ -108,6 +111,64 @@ export async function attachFile(d: AttachDeps, target: AttachTarget, file: File
   return result
 }
 
+export interface AddAfterDeps extends Omit<AttachDeps, 'send'> {
+  /** The pack order on screen now. */
+  order: () => readonly string[]
+  setOrder: (next: string[], prev: string[]) => void
+  /** Live: sends the file to the service as a file added to the pack on its own (`up:…`). */
+  send: (meta: UploadMeta, file: File) => Promise<SendResult>
+}
+
+/**
+ * Adds `file` to the pack on its own, right after the pack item `after` ("Add pages after"), or in
+ * place of the added file `replaces` ("Replace file" on one). The new key goes into the pack order
+ * there, so the made file and the list agree. A replaced file this browser holds is dropped; one
+ * HIVE stored stays with the service (nothing removes a team upload there) but leaves the pack.
+ * Answers the new file's key, or null when it was turned away.
+ */
+export async function addFileAfter(d: AddAfterDeps, file: File, opts: { after: string; replaces?: { key: string; local: boolean } }): Promise<string | null> {
+  const noteKey = opts.replaces?.key ?? opts.after
+  if (d.live && !attachable(file)) {
+    d.setNote(noteKey, { kind: 'error', text: `“${file.name}” is not a PDF or an image. Attach a PDF, JPG or PNG.` })
+    return null
+  }
+  const key = d.nextKey()
+  d.remember(key, file)
+  const meta: UploadMeta = { key, name: file.name, type: file.type, size: file.size }
+  const before = d.uploads()
+  const prev = [...d.order()]
+  const old = opts.replaces
+  let next = insertAfter(prev, old?.key ?? opts.after, key)
+  if (old) {
+    next = next.filter((k) => k !== old.key)
+    if (old.local) {
+      d.forget(old.key)
+      d.remove(old.key)
+    }
+    d.setNote(old.key, null)
+  }
+  d.add(meta)
+  if (d.live) d.noteUploads(before, [...before.filter((u) => !(old?.local && u.key === old.key)), meta])
+  d.setOrder(next, prev)
+  d.toast(old ? `${file.name} replaces the added file.` : `${file.name} added after this document.`, 'ok')
+  if (!d.live) return key
+  d.setNote(key, { kind: 'sending', text: `Sending ${file.name}…` })
+  const result = await d.send(meta, file)
+  d.setNote(
+    key,
+    result === 'failed'
+      ? { kind: 'error', text: `HIVE did not store ${file.name}. It is kept in this browser only: add it again to retry.` }
+      : result === 'local'
+        ? { kind: 'info', text: `${file.name} is kept in this browser only. Attach a PDF to put it in the bid pack file.` }
+        : null,
+  )
+  if (result === 'stored' && d.hasFile()) {
+    d.toast('Updating the bid pack file…', 'ok')
+    void d.regenerate()
+  }
+  return key
+}
+
 /**
  * Live mode: sends an attached PDF to the service (against a checklist row
  * when `forKey` is given) and records the stored id and the facts Kieth read
@@ -123,6 +184,9 @@ export function useLiveUpload(id: string) {
       if (file.type !== 'application/pdf') return Promise.resolve('local')
       return upload(file, forKey ? { forKey } : { packKey: meta.key }).then((res) => {
         if (!res) return 'failed'
+        // whether the file looks like what it was attached to, shown under the document
+        const check = readCheck(res.check)
+        if (check) uploadChecks.set(res.documentId, check)
         updateUpload(id, meta.key, { documentId: res.documentId, facts: res.facts, pages: res.pages })
         if (!res.factsError)
           toast(`Kieth read ${file.name}: ${res.facts.docType || 'document'}${res.facts.issuer ? ` from ${res.facts.issuer}` : ''}.`, 'ok')
@@ -141,6 +205,10 @@ export interface AttachApi {
   attach: (file: File, forKey: string) => void
   /** Takes a file this browser attached off its document (a file the service stored has no local copy to remove). */
   removeLocal: (u: UploadMeta) => void
+  /** Adds `file` to the pack on its own right after the item `after`. */
+  addAfter: (file: File, after: string) => void
+  /** Puts `file` in place of the added file `key` (`local`: only this browser holds the old one). */
+  replaceExtra: (file: File, key: string, local: boolean) => void
 }
 
 /** The attach actions of one tender, shared by the list, the preview header and the strip. */
@@ -149,6 +217,7 @@ export function useAttach(id: string, items: readonly PackItem[], order: readonl
   const { live } = useData()
   const toast = useToast()
   const send = useLiveUpload(id)
+  const packActions = usePackActions(id)
   const file = usePackFile(id)
   const [notes, setNotes] = useState<Record<string, AttachNote>>({})
   // what an upload that finishes later needs: the made file as it is then
@@ -168,29 +237,40 @@ export function useAttach(id: string, items: readonly PackItem[], order: readonl
     [],
   )
 
+  const deps = {
+    live,
+    uploads: () => store.tender(id).pack?.uploads ?? [],
+    add: (meta: UploadMeta) => store.addUpload(id, meta),
+    remove: (key: string) => store.removeUpload(id, key),
+    remember: rememberUpload,
+    forget: forgetUpload,
+    nextKey: nextUploadKey,
+    noteUploads: (before: UploadMeta[], after: UploadMeta[]) => noteUploads(id, before, after),
+    setNote,
+    toast,
+    hasFile: () => latest.current.hasFile,
+    regenerate: () => latest.current.regenerate(),
+  }
+
   const attach = (f: File, forKey: string) => {
     const target = items.find((d) => d.key === forKey)
     if (!target) return
-    void attachFile(
-      {
-        live,
-        uploads: () => store.tender(id).pack?.uploads ?? [],
-        add: (meta) => store.addUpload(id, meta),
-        remove: (key) => store.removeUpload(id, key),
-        remember: rememberUpload,
-        forget: forgetUpload,
-        nextKey: nextUploadKey,
-        send,
-        noteUploads: (before, after) => noteUploads(id, before, after),
-        setNote,
-        toast,
-        hasFile: () => latest.current.hasFile,
-        regenerate: () => latest.current.regenerate(),
-      },
-      target,
-      f,
-    )
+    void attachFile({ ...deps, send }, target, f)
   }
+
+  const added = (f: File, opts: { after: string; replaces?: { key: string; local: boolean } }) =>
+    void addFileAfter(
+      {
+        ...deps,
+        order: () => order,
+        setOrder: packActions.setOrder,
+        send: (meta, file) => send(meta, file),
+      },
+      f,
+      opts,
+    )
+  const addAfter = (f: File, after: string) => added(f, { after })
+  const replaceExtra = (f: File, key: string, local: boolean) => added(f, { after: key, replaces: { key, local } })
 
   const removeLocal = (u: UploadMeta) => {
     forgetUpload(u.key)
@@ -203,5 +283,5 @@ export function useAttach(id: string, items: readonly PackItem[], order: readonl
     }
   }
 
-  return { notes, setNote, attach, removeLocal }
+  return { notes, setNote, attach, removeLocal, addAfter, replaceExtra }
 }

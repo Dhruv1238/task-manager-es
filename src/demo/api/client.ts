@@ -29,6 +29,7 @@ import type {
   PackFiles,
   PackFormat,
   PackGenerateResult,
+  PackChecks,
   PackMissing,
   PastWorkChoiceInput,
   PastWorkCriterion,
@@ -237,6 +238,10 @@ export const attachHeldDocument = (slug: string, key: string, documentId: string
 /** Takes a file inserted that way out again; a file the team uploaded themselves is never removed. */
 export const detachHeldDocument = (slug: string, key: string) =>
   request<PackMissing & { removed: boolean }>(`/api/tenders/${enc(slug)}/pack/missing/attach?key=${enc(key)}`, { method: 'DELETE' })
+
+/** Whether each attached file looks like what its document asks for (no model call: the facts already read). */
+export const fetchPackChecks = (slug: string, init?: { signal?: AbortSignal }) =>
+  request<PackChecks>(`/api/tenders/${enc(slug)}/pack/checks`, init)
 
 // ── Pre-submission checklist ───────────────────────────────────────────────
 

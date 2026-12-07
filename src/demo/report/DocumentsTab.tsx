@@ -16,7 +16,6 @@ import {
   FolderCheck,
   FolderPlus,
   GripVertical,
-  Layers,
   List,
   Paperclip,
   PencilLine,
@@ -59,7 +58,11 @@ import { usePaneScale } from '../pack/useScale'
 import '../pack/paper.css'
 import { useDemoStore, type UploadMeta } from '../state/store'
 import { usePackActions } from '../live/feedback'
-import { ATTACH_ACCEPT, ATTACH_HINT, noteUploads, useAttach, useLiveUpload, type AttachApi, type AttachNote } from '../live/attach'
+import { ATTACH_ACCEPT, ATTACH_HINT, attachable, noteUploads, useAttach, useLiveUpload, type AttachApi, type AttachNote } from '../live/attach'
+import { usePackChecks, type ChecksApi } from '../live/attachCheck'
+import { CheckLine, CheckMark } from '../live/CheckLine'
+import { fileState, insertAfter, isExtra, moreActions, packKeysOf, putBack, standInKey, withExtras, type MoreActionId } from '../live/docActions'
+import { DocMenu } from '../live/DocMenu'
 import { HeldSuggestions } from '../live/HeldSuggestions'
 import { useHeld, type HeldApi } from '../live/held'
 import { SubmitStrip } from '../live/SubmitStrip'
@@ -86,6 +89,8 @@ import { useToast } from '../ui/useToast'
 type TabId = 'overview' | 'eligibility' | 'documents' | 'scope' | 'financials' | 'risks' | 'plan'
 type Filter = 'all' | 'missing' | 'draft' | 'ready'
 type Job = { kind: 'print' | 'word'; keys?: string[]; filename: string }
+/** What the file picker is open for: a file for the document itself, pages after it, or a new copy of an added file. */
+type PickMode = 'attach' | 'after' | 'replace-extra'
 /** What the list shows for a row: its status, or "out" for a generated page the user took out of the pack. */
 type RowStatus = ItemStatus | 'out'
 
@@ -222,6 +227,7 @@ function ListView({
   attachApi,
   held,
   pickFileFor,
+  checks,
   selected,
   onSelect,
   editingKey,
@@ -245,8 +251,10 @@ function ListView({
   attachApi: AttachApi
   /** Live: files the company already holds for the documents still to insert. */
   held: HeldApi
-  /** Opens the file picker for one document. */
-  pickFileFor: (key: string) => void
+  /** Opens the file picker for one document (a file for it, pages after it, or a new copy of an added file). */
+  pickFileFor: (key: string, mode?: PickMode) => void
+  /** Live: whether each attached file looks like what its document asks for. */
+  checks: ChecksApi
   /** The document picked in the list (null: the first that needs a file). */
   selected: string | null
   onSelect: (key: string) => void
@@ -274,13 +282,36 @@ function ListView({
   }
   const toast = useToast()
   // Live, with past work or people picked: each section is a row of its own, before the first row it stands in for.
-  const docs = useMemo(() => listRows(items), [items])
+  // The generated page a row prints as (its own `generatedBy`, or live, the covering letter a letter row folds into).
+  const standInOf = useCallback((d: PackItem) => standInKey(d, { live, order }), [live, order])
+  // Files added to the pack on their own sit under the document they follow, so "Add pages after" shows where it went.
+  const docs = useMemo(() => {
+    const rows = listRows(items)
+    const rowOf = new Map<string, string>()
+    for (const r of rows) {
+      const s = standInOf(r)
+      if (s && !rowOf.has(s)) rowOf.set(s, r.key)
+    }
+    return withExtras(rows, items, order, (k) => rowOf.get(k))
+  }, [items, order, standInOf])
   const workJobs = ctx.pastWork?.jobs.length ?? 0
   const teamPeople = ctx.team?.members.length ?? 0
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
   const { notes: attachNotes, setNote, removeLocal } = attachApi
   const setSelected = onSelect
+  /** The key a document's edits are stored under: its own, or the generated page that stands in for it (the list row and the preview use the same). */
+  const wordKeyOf = (d: PackItem) => standInOf(d) ?? d.key
+  /** The keys that put a row in the pack, and whether it is there now. */
+  const packKeysFor = (d: PackItem) => packKeysOf(d, standInOf(d))
+  const inPackRow = (d: PackItem) => order.includes(standInOf(d) ?? d.key)
+  /** Taken out of the pack by the team (not left out by Kieth, not a section its picks decide): greyed, with "Put back". */
+  const removedRow = (d: PackItem) => !inPackRow(d) && !SECTION_FIXED[standInOf(d) ?? d.key] && !(d.defaultOut && d.defaultOut !== 'generated')
+  const setInPack = (d: PackItem, on: boolean) => {
+    const keys = packKeysFor(d)
+    packActions.setOrder(on ? putBack(order, keys, defaultOrder(items)) : order.filter((k) => !keys.includes(k)), order)
+    toast(on ? 'Back in the bid pack.' : 'Taken out of the bid pack. It stays in this list: Put back brings it back.', 'ok')
+  }
 
   const matches = (d: PackItem, f: Filter) => {
     const s = rowStatus(d)
@@ -298,9 +329,9 @@ function ListView({
   // The preview always follows the list: a filter or search that hides the selection moves it.
   const wanted = selected ?? (docs.find((d) => rowStatus(d) === 'missing') ?? docs[0])?.key
   const item = visible.find((d) => d.key === wanted) ?? visible[0]
-  const sysKey = item?.generatedBy ? `sys:${item.generatedBy}` : undefined
+  const sysKey = item ? standInOf(item) : undefined
   const previewItem = sysKey ? byKey.get(sysKey) : item
-  const inPack = item ? order.includes(sysKey ?? item.key) : false
+  const inPack = item ? inPackRow(item) : false
   // A generated section (past work, team) leaves the pack when its picks are removed, not from here.
   const fixed = SECTION_FIXED[sysKey ?? item?.key ?? '']
   const fixedInPack = Boolean(fixed)
@@ -308,8 +339,9 @@ function ListView({
   const packed = previewItem ? pagedByKey.get(previewItem.key) : undefined
   // A document outside the pack still previews with its own page numbers.
   const shownPaged = previewItem ? (packed ?? paginate([previewItem.key], byKey, bundle).paged[0]) : undefined
-  // Live: the selected document through Word and back (its key in the pack, or the generated page that stands in for it).
-  const wordKey = previewItem?.key ?? ''
+  // Live: the selected document through Word and back, under the same key as its list row (its own,
+  // or the generated page that stands in for it).
+  const wordKey = item ? wordKeyOf(item) : ''
   const canWord = Boolean(wordKey) && wordEdits.editable(wordKey)
   const wordCopy = canWord ? wordEdits.edit(wordKey) : null
   // the made file shows the Word copy once it is made (again) after the upload
@@ -360,13 +392,61 @@ function ListView({
 
   const togglePack = () => {
     if (!item || fixedInPack) return
-    const key = sysKey ?? item.key
-    packActions.setOrder(inPack ? order.filter((k) => k !== key) : [...order, key], order)
-    toast(inPack ? 'Removed from the bid pack.' : 'Added to the end of the bid pack.', 'ok')
+    setInPack(item, !inPack)
   }
 
-  /** The key a document's Word copy is stored under: its own, or the generated page that stands in for it. */
-  const wordKeyOf = (d: PackItem) => (d.generatedBy ? `sys:${d.generatedBy}` : d.key)
+  // ── What can be done to the selected document besides its main action ──
+  const itemFile = item ? fileState(item, live, held.inserted) : 'none'
+  const itemRemoved = item ? removedRow(item) : false
+  const itemCheck = item ? checks.of(item) : undefined
+  /** A new file for the document: a new copy of an added file, else a file the pack prints for it. */
+  const replaceFor = (d: PackItem) => {
+    setSelected(d.key)
+    pickFileFor(d.key, isExtra(d) ? 'replace-extra' : 'attach')
+  }
+  const removeFile = (d: PackItem) => {
+    const st = fileState(d, live, held.inserted)
+    if (st === 'held') {
+      void held.undo(d.key)
+      return
+    }
+    if (st !== 'local' || !d.upload) return
+    removeLocal(d.upload)
+    setNote(d.key, null)
+    toast(isExtra(d) ? 'Added file removed from the pack.' : 'File removed.', 'ok')
+  }
+  const more = item
+    ? moreActions({
+        live,
+        kind: item.kind,
+        status: status ?? item.status,
+        generatedBy: item.generatedBy,
+        inPack,
+        fixed: fixedInPack,
+        leftOut: Boolean(item.defaultOut && item.defaultOut !== 'generated'),
+        file: itemFile,
+        hasPages: Boolean(packed),
+        canWord,
+        standIn: Boolean(sysKey),
+      })
+    : []
+  const onMore = (id: MoreActionId) => {
+    if (!item || !previewItem) return
+    if (id === 'replace') pickFileFor(item.key, 'attach')
+    else if (id === 'remove-file') removeFile(item)
+    // the new pages follow what prints for this document (the generated page standing in for it, if any)
+    else if (id === 'add-after') pickFileFor(sysKey ?? item.key, 'after')
+    else if (id === 'remove') setInPack(item, false)
+    else if (id === 'put-back') setInPack(item, true)
+    else if (id === 'open-in-pack') openPack(sysKey)
+    else if (id === 'view-task') onGo('plan')
+    else if (id === 'word')
+      onPrint({
+        kind: 'word',
+        keys: [previewItem.key],
+        filename: `${packFileName(bundle.feed.referenceNo)}_${(packed?.sno ?? 0).toString().padStart(2, '0')}`,
+      })
+  }
 
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
@@ -420,60 +500,89 @@ function ListView({
           {visible.map((d) => {
             const active = d.key === item?.key
             const s = rowStatus(d)
-            const p = pagedByKey.get(d.generatedBy ? `sys:${d.generatedBy}` : d.key)
+            const printKey = standInOf(d) ?? d.key
+            const p = pagedByKey.get(printKey)
             // a row a generated section stands in for has nothing of its own to edit: the section's row has the controls
             const standIn = Boolean(d.generatedBy && isSectionKey(`sys:${d.generatedBy}`))
             const note = attachNotes[d.key]
             const sending = note?.kind === 'sending'
+            // taken out of the pack by the team: greyed, one click from going back
+            const removed = removedRow(d)
+            const extra = isExtra(d)
+            const faded = removed ? 'opacity-55' : ''
             return (
               <li
                 key={d.key}
                 id={optionId(d.key)}
                 role="option"
                 aria-selected={active}
+                data-removed={removed || undefined}
                 onClick={() => setSelected(d.key)}
-                className={`flex min-w-0 cursor-pointer scroll-mt-32 scroll-mb-4 items-start gap-2.5 border-t border-line-subtle px-3 py-2.5 transition first:border-t-0 ${
+                className={`flex min-w-0 cursor-pointer scroll-mt-32 scroll-mb-4 items-start gap-2.5 border-t border-line-subtle py-2.5 pr-3 transition first:border-t-0 ${extra ? 'pl-7' : 'pl-3'} ${
                   active ? 'bg-brand-soft' : 'hover:bg-fill-2'
                 }`}
               >
-                <StatusIcon status={s} className="mt-0.5" />
+                <StatusIcon status={s} className={`mt-0.5 ${faded}`} />
                 <div className="min-w-0 flex-1">
-                  <span className={`line-clamp-1 text-sm ${active ? 'font-semibold text-fg' : 'font-medium text-fg-strong'}`} title={d.title}>
+                  <span className={`line-clamp-1 text-sm ${active ? 'font-semibold text-fg' : 'font-medium text-fg-strong'} ${faded}`} title={d.title}>
                     {d.mandatory && <span className="mr-1 text-warn-dot">★</span>}
                     {d.title}
                   </span>
-                  <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-fg-subtle">
+                  <span className={`mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-fg-subtle ${faded}`}>
                     <span className="truncate">
                       {d.key === PASTWORK_KEY
                         ? `${workJobs} ${workJobs === 1 ? 'job' : 'jobs'} · from Past work`
                         : d.key === TEAM_KEY
                           ? `${teamPeople} ${teamPeople === 1 ? 'person' : 'people'} · from Team`
-                          : (d.format ?? d.owner)}
+                          : extra
+                            ? `Added pages · ${d.kind === 'vault' ? 'from the vault' : 'attached by you'}`
+                            : (d.format ?? d.owner)}
                     </span>
                     {d.generatedBy && isSectionKey(`sys:${d.generatedBy}`) ? (
                       <span className="shrink-0 text-fg-faint">· {EXCLUDE_LABEL.generated}</span>
+                    ) : removed ? (
+                      <span className="shrink-0 text-fg-faint">· Taken out of the pack</span>
                     ) : p ? (
-                      <span className="shrink-0 font-mono text-fg-faint">· {pagesOf(d.key, p)}</span>
+                      <span className="shrink-0 font-mono text-fg-faint">· {pagesOf(printKey, p)}</span>
                     ) : d.defaultOut && d.defaultOut !== 'generated' ? (
                       <span className="shrink-0 text-fg-faint">· {EXCLUDE_LABEL[d.defaultOut]}</span>
                     ) : null}
                   </span>
                   {live && d.upload && (
-                    <span
-                      className={`mt-0.5 block truncate text-[11px] ${factsUnread(d.upload.facts) ? 'text-fg-subtle' : 'text-tone-success-fg'}`}
-                      title={factsUnread(d.upload.facts) ? d.upload.name : (d.upload.facts?.summary ?? d.upload.name)}
-                    >
-                      <Paperclip size={10} className="mr-1 inline" />
-                      {d.upload.name}
-                      {factsUnread(d.upload.facts) ? (
-                        <span className="text-fg-subtle"> · Stored · Kieth could not read it yet</span>
-                      ) : d.upload.facts?.summary ? (
-                        <span className="text-fg-subtle"> · {d.upload.facts.summary}</span>
-                      ) : null}
+                    <span className={`mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] ${faded}`}>
+                      <span
+                        className={`min-w-0 truncate ${factsUnread(d.upload.facts) ? 'text-fg-subtle' : 'text-tone-success-fg'}`}
+                        title={factsUnread(d.upload.facts) ? d.upload.name : (d.upload.facts?.summary ?? d.upload.name)}
+                      >
+                        <Paperclip size={10} className="mr-1 inline" />
+                        {d.upload.name}
+                        {factsUnread(d.upload.facts) ? (
+                          <span className="text-fg-subtle"> · Stored · Kieth could not read it yet</span>
+                        ) : d.upload.facts?.summary ? (
+                          <span className="text-fg-subtle"> · {d.upload.facts.summary}</span>
+                        ) : null}
+                      </span>
+                      {/* whether the file looks like what is asked: amber or red only, a file that looks right shows nothing extra */}
+                      <CheckMark check={checks.of(d)} />
                     </span>
                   )}
-                  {/* One action per row. A document the team has to supply: attach it (live: a stored file can be replaced). */}
-                  {s === 'missing' || (live && s === 'attached') ? (
+                  {/* One action per row. Taken out of the pack: put it back. A document the team has to supply: attach it; an attached one: replace it. */}
+                  {removed ? (
+                    <span data-put-back-row className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label={`Put ${d.title} back in the bid pack`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setInPack(d, true)
+                        }}
+                        className={ROW_BUTTON_PLAIN}
+                      >
+                        <Undo2 size={12} aria-hidden />
+                        Put back
+                      </button>
+                    </span>
+                  ) : s === 'missing' || s === 'attached' ? (
                     <span data-attach-row className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                       <button
                         type="button"
@@ -482,8 +591,7 @@ function ListView({
                         aria-label={`${s === 'missing' ? 'Attach a file for' : 'Replace the file of'} ${d.title} (${ATTACH_HINT})`}
                         onClick={(e) => {
                           e.stopPropagation()
-                          setSelected(d.key)
-                          pickFileFor(d.key)
+                          replaceFor(d)
                         }}
                         className={s === 'missing' ? ROW_BUTTON_STRONG : ROW_BUTTON_PLAIN}
                       >
@@ -522,7 +630,7 @@ function ListView({
                     </span>
                   ) : null}
                 </div>
-                <StatusPill status={s} />
+                <StatusPill status={removed ? 'out' : s} />
               </li>
             )
           })}
@@ -569,7 +677,12 @@ function ListView({
                 </span>
               </div>
               <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5">
-                <StatusPill status={status} />
+                <StatusPill status={itemRemoved ? 'out' : status} />
+                {isExtra(item) && (
+                  <Pill tone="neutral" size="xs" title="A file added to the pack on its own, after the document above it in the list">
+                    Added pages
+                  </Pill>
+                )}
                 {item.mandatory && (
                   <Pill tone="warn" size="xs">
                     ★ mandatory
@@ -594,18 +707,32 @@ function ListView({
                 <EditedTag api={wordEdits} itemKey={wordKey} />
               </div>
               <div data-preview-actions className="mt-2.5 flex flex-wrap items-center gap-2">
+                {/* Taken out of the pack by the team: putting it back is the step to take. */}
+                {itemRemoved && (
+                  <Button size="sm" variant="primary" onClick={() => setInPack(item, true)}>
+                    <Undo2 size={13} aria-hidden />
+                    Put back in the pack
+                  </Button>
+                )}
                 {status === 'missing' && (
                   <>
-                    <Button size="sm" variant="primary" disabled={itemSending} aria-busy={itemSending} onClick={() => pickFileFor(item.key)}>
+                    <Button size="sm" variant={itemRemoved ? 'secondary' : 'primary'} disabled={itemSending} aria-busy={itemSending} onClick={() => pickFileFor(item.key)}>
                       {itemSending ? <LoaderCircle size={13} className="animate-spin" aria-hidden /> : <Paperclip size={13} aria-hidden />}
                       {itemSending ? 'Sending…' : 'Attach file'}
                     </Button>
                     <span className="text-[11px] text-fg-subtle">{ATTACH_HINT}</span>
                   </>
                 )}
-                {live && status === 'attached' && (
+                {status === 'attached' && (
                   <>
-                    <Button size="sm" variant="secondary" disabled={itemSending} aria-busy={itemSending} onClick={() => pickFileFor(item.key)}>
+                    <Button
+                      size="sm"
+                      // a file that looks like something else: replacing it is the step to take
+                      variant={!itemRemoved && (itemCheck?.status === 'mismatch' || itemCheck?.status === 'unread') ? 'primary' : 'secondary'}
+                      disabled={itemSending}
+                      aria-busy={itemSending}
+                      onClick={() => replaceFor(item)}
+                    >
                       {itemSending ? <LoaderCircle size={13} className="animate-spin" aria-hidden /> : <Paperclip size={13} aria-hidden />}
                       {itemSending ? 'Sending…' : 'Replace file'}
                     </Button>
@@ -646,51 +773,8 @@ function ListView({
                     Undo approval
                   </Button>
                 )}
-                {/* a file the service stored (srv:…) has no local copy to remove */}
-                {status === 'attached' && item.upload && !item.upload.key.startsWith('srv:') && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      const u = item.upload
-                      if (!u) return
-                      removeLocal(u)
-                      setNote(item.key, null)
-                      toast('Attachment removed.', 'ok')
-                    }}
-                  >
-                    <X size={13} />
-                    Remove attachment
-                  </Button>
-                )}
-                {sysKey && inPack && (
-                  <Button size="sm" variant="secondary" onClick={() => openPack(sysKey)}>
-                    <Layers size={13} />
-                    Open in bid pack
-                  </Button>
-                )}
-                {/* "Edit" above gives the same document as a Word file */}
-                {!canWord && !(live && status === 'missing') && <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={!packed}
-                  title={packed ? 'Download this document as an editable Word file' : 'Add it to the bid pack to export it'}
-                  onClick={() =>
-                    onPrint({
-                      kind: 'word',
-                      keys: [previewItem.key],
-                      filename: `${packFileName(bundle.feed.referenceNo)}_${(packed?.sno ?? 0).toString().padStart(2, '0')}`,
-                    })
-                  }
-                >
-                  <Download size={13} />
-                  Word
-                </Button>}
-                {status === 'missing' && (
-                  <Button size="sm" variant="ghost" onClick={() => onGo('plan')}>
-                    View task
-                  </Button>
-                )}
+                {/* The rest (replace with a file, add pages after, take it out, remove its file, Word, open in the pack): one menu. */}
+                <DocMenu key={item.key} title={item.title} actions={itemRemoved ? more.filter((a) => a.id !== 'put-back') : more} onAction={onMore} />
                 {hasDetails && (
                   <button
                     type="button"
@@ -705,6 +789,9 @@ function ListView({
                 )}
               </div>
               {itemNote && itemNote.kind !== 'sending' && <AttachNoteLine note={itemNote} className="mt-2" />}
+              {/* Live: whether the attached file looks like what is asked (HIVE compares what it read with this document).
+                  "Replace file" is the header's main button then, so the line does not repeat it. */}
+              {!itemSending && <CheckLine check={itemCheck} className="mt-2" />}
               {/* Live: a file the company already holds for this document, one click from being inserted. */}
               {live && <HeldSuggestions itemKey={item.key} held={held} className="mt-2.5" />}
               {fixed && (
@@ -1415,11 +1502,24 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
     if (madeFile.current.pdf) void madeFile.current.regenerate()
   }, [])
   const held = useHeld(id, live, packVersion, onHeldChanged)
+  // Live: whether each attached file looks like what its document asks for (read again with the pack).
+  const checks = usePackChecks(id, live, packVersion)
+  const packActions = usePackActions(id)
   const fileRef = useRef<HTMLInputElement>(null)
-  const attachFor = useRef<string | null>(null)
-  const pickFileFor = (key: string) => {
-    attachFor.current = key
+  const attachFor = useRef<{ key: string; mode: PickMode } | null>(null)
+  const pickFileFor = (key: string, mode: PickMode = 'attach') => {
+    attachFor.current = { key, mode }
     fileRef.current?.click()
+  }
+  /** The file picked: for the document itself, as pages after it, or in place of an added file. */
+  const onPicked = (f: File, { key, mode }: { key: string; mode: PickMode }) => {
+    if (mode === 'after') return attachApi.addAfter(f, key)
+    const target = byKey.get(key)
+    if (mode === 'replace-extra') return attachApi.replaceExtra(f, key, target ? fileState(target, live, held.inserted) === 'local' : false)
+    attachApi.attach(f, key)
+    // A row folded into Past work or Team leaves the section once it has a file of its own: it goes in the pack next to it.
+    const section = target?.generatedBy ? `sys:${target.generatedBy}` : undefined
+    if (section && isSectionKey(section) && (!live || attachable(f)) && !order.includes(key)) packActions.setOrder(insertAfter(order, section, key), order)
   }
   // The document picked in the list, and the one whose blanks are being filled (the strip sets both).
   const [selected, setSelected] = useState<string | null>(null)
@@ -1483,7 +1583,7 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
     const item = byKey.get(key)
     // a row a generated page stands in for is picked by its own key
     setSelected(key)
-    const storedAs = item?.generatedBy ? `sys:${item.generatedBy}` : key
+    const storedAs = (item && standInKey(item, { live, order })) ?? key
     const choices = edit && wordEdits.editable(storedAs)
     // the ways to edit it, where there is a choice; else the blanks editor of a draft
     setMenuAsk((prev) => (choices ? { key, n: (prev?.n ?? 0) + 1 } : null))
@@ -1541,6 +1641,7 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
           attachApi={attachApi}
           held={held}
           pickFileFor={pickFileFor}
+          checks={checks}
           selected={selected}
           onSelect={(key) => {
             setSelected(key)
@@ -1577,8 +1678,8 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
         aria-hidden
         onChange={(e) => {
           const f = e.target.files?.[0]
-          const forKey = attachFor.current
-          if (f && forKey) attachApi.attach(f, forKey)
+          const pick = attachFor.current
+          if (f && pick) onPicked(f, pick)
           e.target.value = ''
         }}
       />

@@ -535,6 +535,33 @@ export interface DocumentUploadResult {
   linkedChecklistDocument?: string
   /** Set when the file was stored but Kieth could not read it; `facts` is then a placeholder. */
   factsError?: string
+  /** Whether the file looks like the document it was attached to (an older service sends none). */
+  check?: AttachCheck
+}
+
+/**
+ * Whether an attached file looks like what the pack asks for, so the team is not trusted blindly:
+ * `ok` it looks right; `warn` something to look at (expiry close or unknown, a poor read, a partial
+ * match, issued long ago); `mismatch` it looks like a different document (another kind of paper,
+ * another company's name, expired before the bid closes); `unread` the file could not be read.
+ */
+export type AttachCheckStatus = 'ok' | 'warn' | 'mismatch' | 'unread'
+
+export interface AttachCheck {
+  status: AttachCheckStatus
+  /** Plain sentences, said as they are. */
+  notes: string[]
+}
+
+/** One pack item's attached file and its check (GET /pack/checks). */
+export interface PackCheck extends AttachCheck {
+  documentId: string
+  filename: string
+}
+
+/** GET /pack/checks: every pack item with an attached file now, by pack item key (`doc:…`, `up:…`). */
+export interface PackChecks {
+  checks: Record<string, PackCheck>
 }
 
 /** True for the placeholder facts the service returns when extraction failed. */
