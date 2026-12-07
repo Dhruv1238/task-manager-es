@@ -14,8 +14,8 @@ import {
 } from 'lucide-react'
 import { fileUrl } from '../api/client'
 import { factsUnread, type OpenQuestion, type VaultFacts } from '../api/types'
-import { fmtDate, isIsoDate } from '../lib/format'
-import { Button, Pill } from '../ui/primitives'
+import { fmtDate, isIsoDate, weHaveLead } from '../lib/format'
+import { Button, Clamp, Pill } from '../ui/primitives'
 import { consequence, uploadFor, useQuestionActions } from './feedback'
 
 const FIELD =
@@ -62,7 +62,21 @@ export function FactChips({ facts, className = '' }: { facts: VaultFacts; classN
 type Mode = 'idle' | 'have' | 'busy'
 
 /** One open question from Kieth, with "We have this" / "We don't", or the answer given and a way to change it. */
-export function QuestionCard({ q, slug, showSource = false }: { q: OpenQuestion; slug: string; showSource?: boolean }) {
+/**
+ * One open question. `brief` is for a host that already shows the requirement and what we have
+ * (a blocking-gap card): the explanation under the ask is left out there.
+ */
+export function QuestionCard({
+  q,
+  slug,
+  showSource = false,
+  brief = false,
+}: {
+  q: OpenQuestion
+  slug: string
+  showSource?: boolean
+  brief?: boolean
+}) {
   const { answer, attach } = useQuestionActions(slug)
   const [mode, setMode] = useState<Mode>('idle')
   const [editing, setEditing] = useState(false)
@@ -118,7 +132,11 @@ export function QuestionCard({ q, slug, showSource = false }: { q: OpenQuestion;
             Kieth asks{showSource ? ` · ${q.source === 'condition' ? 'condition' : q.source === 'checklist' ? 'document' : 'gap'}` : ''}
           </div>
           <div className="mt-0.5 text-sm font-medium leading-snug text-fg">{q.prompt}</div>
-          {q.why && <div className="mt-1 text-xs leading-snug text-fg-subtle">{q.why}</div>}
+          {q.why && !brief && (
+            <div title={q.why}>
+              <Clamp text={weHaveLead(q.why)} lines={2} className="mt-1 text-xs leading-snug text-fg-subtle" />
+            </div>
+          )}
           <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1">
             {q.owner && (
               <Pill tone="neutral" size="xs" className="max-w-[200px]">

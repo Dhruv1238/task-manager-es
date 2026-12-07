@@ -21,6 +21,8 @@ import {
   pageImageWidth,
   pagesInView,
   partLabel,
+  afterPageFailure,
+  PAGE_AUTO_RETRIES,
   picturesUnavailable,
   readPackPdf,
   reasonCount,
@@ -409,6 +411,13 @@ describe('the pages pane', () => {
     expect(picturesUnavailable(new Set([4, 5]), 0)).toBe(true)
     expect(picturesUnavailable(new Set([4, 5]), 1)).toBe(false)
     expect(picturesUnavailable(new Set([4]), 0)).toBe(false)
+  })
+
+  it('a page picture that did not load is asked for again by itself once, then the page offers Try again', () => {
+    expect(PAGE_AUTO_RETRIES).toBe(1)
+    expect(afterPageFailure(0)).toBe('retry')
+    expect(afterPageFailure(1)).toBe('failed')
+    expect(afterPageFailure(5)).toBe('failed')
   })
 })
 

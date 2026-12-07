@@ -5,6 +5,8 @@ import {
   ArrowRight,
   BadgeCheck,
   CalendarDays,
+  CircleCheck,
+  Clock,
   FileCheck,
   Inbox,
   Mail,
@@ -24,7 +26,7 @@ import { useData } from '../data/useData'
 import { daysUntil, fmtDate, relTime } from '../lib/format'
 import { useDemoStore, type TenderStatus } from '../state/store'
 import AiOrb from '../ui/AiOrb'
-import { Button, ButtonLink, Countdown, Pill, SourceBadge, StatTile, VerdictBadge } from '../ui/primitives'
+import { Button, ButtonLink, Countdown, EmptyState, Pill, SourceBadge, StatTile, VerdictBadge } from '../ui/primitives'
 import { type Tone } from '../ui/tones'
 import { useToast } from '../ui/useToast'
 import { DEMO_BASE } from '../routes'
@@ -47,8 +49,14 @@ function RelevanceRing({ value }: { value: number }) {
   const r = (size - stroke) / 2
   const c = 2 * Math.PI * r
   return (
-    <div className="relative shrink-0" style={{ width: size, height: size }} title="Match against the watch profile">
-      <svg width={size} height={size} className="-rotate-90">
+    <div
+      className="relative shrink-0"
+      style={{ width: size, height: size }}
+      role="img"
+      aria-label={`${Math.round(value * 100)}% match with the watch profile`}
+      title={`${Math.round(value * 100)}% match with the watch profile`}
+    >
+      <svg width={size} height={size} className="-rotate-90" aria-hidden>
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--color-line)" strokeWidth={stroke} />
         <circle
           cx={size / 2}
@@ -75,16 +83,75 @@ function RelevanceRing({ value }: { value: number }) {
  */
 function liveChip(
   summary: TenderSummary | undefined,
-): { label: string; tone: Tone; action: string; run: boolean; scanning: boolean } | null {
+): { label: string; tone: Tone; action: string; run: boolean; scanning: boolean; failed: boolean } | null {
   if (!summary || summary.kind !== 'tender') return null
   if (summary.status === 'running' || isRunActive(summary.latestRun))
-    return { label: 'Kieth is reading', tone: 'brandtone', action: 'Watch the run', run: false, scanning: true }
+    return { label: 'Kieth is reading', tone: 'brandtone', action: 'Watch progress', run: false, scanning: true, failed: false }
   if (summary.status === 'failed')
-    return { label: 'Run failed', tone: 'danger', action: 'See what failed', run: false, scanning: false }
+    return { label: 'Analysis failed', tone: 'danger', action: 'See what failed', run: false, scanning: false, failed: true }
   if (summary.status === 'ingested')
-    return { label: 'Uploaded · not analysed', tone: 'info', action: 'Run Kieth', run: true, scanning: false }
+    return { label: 'Uploaded · not analyzed yet', tone: 'info', action: 'Analyze with Kieth', run: true, scanning: false, failed: false }
   return null
 }
+
+/** "1 tender" / "3 tenders". */
+function count(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+/**
+ * The leading fact of a long value read from a tender ("₹5,00,000 (Rupees Five
+ * Lakh only), deposited online…" → "₹5,00,000"). The caller keeps the full
+ * text in a title.
+ */
+function lead(text: string, cuts: string[]): string {
+  let end = text.length
+  for (const c of cuts) {
+    const i = text.indexOf(c)
+    if (i >= 3 && i < end) end = i
+  }
+  return text.slice(0, end).trim()
+}
+
+type FeedFilter = 'all' | 'pending' | 'ready' | 'closing' | 'enquiry'
+
+/** The feed only gets filter chips once it is long enough to need them. */
+const FILTER_FROM = 7
+/** "Closing soon" means the bid closes within this many days. */
+const CLOSING_DAYS = 14
+
+// Keyboard focus comes from the shared outline rule in demo.css.
+const chipButton = 'inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition'
+
+/** Where one feed row stands; the card and the feed filters read the same answer. */
+function rowState(
+  item: FeedItem,
+  status: TenderStatus,
+  bundle: ReturnType<ReturnType<typeof useData>['getBundle']>,
+  summary: TenderSummary | undefined,
+) {
+  const chip = liveChip(summary)
+  const deadline = bundle ? submissionDeadline(bundle) : item.deadline
+  const days = deadline ? daysUntil(deadline) : null
+  const isEnquiry = item.kind === 'enquiry'
+  return {
+    chip,
+    deadline,
+    days,
+    isEnquiry,
+    analyzed: status !== 'new' && status !== 'analyzing' && !chip,
+    // Past deadlines (live mode can run on the real clock) are not "closing".
+    closing: !isEnquiry && days !== null && days >= 0 && days <= CLOSING_DAYS,
+  }
+}
+
+const FILTERS: { id: FeedFilter; label: string; match: (r: ReturnType<typeof rowState>) => boolean }[] = [
+  { id: 'all', label: 'All', match: () => true },
+  { id: 'pending', label: 'No report yet', match: (r) => !r.isEnquiry && !r.analyzed },
+  { id: 'ready', label: 'Report ready', match: (r) => !r.isEnquiry && r.analyzed },
+  { id: 'closing', label: `Closing in ${CLOSING_DAYS} days`, match: (r) => r.closing },
+  { id: 'enquiry', label: 'Enquiries', match: (r) => r.isEnquiry },
+]
 
 function FeedCard({ item, index }: { item: FeedItem; index: number }) {
   const store = useDemoStore()
@@ -92,22 +159,26 @@ function FeedCard({ item, index }: { item: FeedItem; index: number }) {
   const t = store.tender(item.id)
   const bundle = getBundle(item.id)
   const summary = live ? getSummary(item.id) : undefined
-  const chip = liveChip(summary)
-  const deadline = bundle ? submissionDeadline(bundle) : item.deadline
+  const { chip, deadline, days, isEnquiry, analyzed } = rowState(item, t.status, bundle, summary)
   const status = STATUS[t.status]
-  const analyzed = t.status !== 'new' && t.status !== 'analyzing' && !chip
-  const isEnquiry = item.kind === 'enquiry'
   // Live mode counts from the service's summary; static mode from the assessment.
   const have = summary ? summary.docsReady : (bundle?.assessment.documentChecklist.filter((d) => d.status === 'Have').length ?? 0)
   const total = summary ? summary.docsTotal : (bundle?.assessment.documentChecklist.length ?? 0)
   const verdict = summary?.verdict ?? bundle?.assessment.verdict
+  // Live: until the service has read a tender, its feed row only carries placeholders.
+  const unread = Boolean(summary && summary.kind === 'tender' && summary.authority === null)
+  const authority = unread && !chip?.scanning ? 'Buyer and reference appear once the tender is analyzed.' : item.authority
+  const referenceLead = unread ? '' : lead(item.referenceNo, [' (', '; '])
+  // A report that found no number says so in a sentence; the card says it in three words.
+  const reference = /^not (specified|stated|given|mentioned)\.?$/i.test(referenceLead) ? 'Reference not specified' : referenceLead
+  const emd = item.emd ? lead(item.emd, [' (', ', ', '; ']) : ''
 
   return (
     <motion.article
       layout
       initial={{ opacity: 0, y: 14 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.08 * index, duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+      transition={{ delay: 0.08 * Math.min(index, 4), duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
       className="group relative overflow-hidden rounded-2xl border border-line bg-card p-5 transition hover:border-line-strong"
     >
       {(chip ? chip.scanning : t.status === 'analyzing') && <div className="ti-scanline" />}
@@ -115,14 +186,25 @@ function FeedCard({ item, index }: { item: FeedItem; index: number }) {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <SourceBadge source={item.source} />
-            <Pill tone="neutral">{item.category}</Pill>
-            <span className="text-[11px] text-fg-faint">captured {relTime(item.source.capturedAt)}</span>
+            <span className="inline-flex min-w-0 max-w-[20rem]">
+              <Pill tone="neutral" title={item.category}>
+                <span className="truncate">{item.category}</span>
+              </Pill>
+            </span>
+            <span className="text-[11px] text-fg-subtle">captured {relTime(item.source.capturedAt)}</span>
           </div>
-          <h3 className="mt-2.5 line-clamp-2 text-[15px] font-semibold leading-snug text-fg">{item.title}</h3>
-          <div className="mt-1 text-sm text-fg-subtle">
-            {item.authority}
-            <span className="mx-1.5 text-fg-faint">·</span>
-            <span className="font-mono text-xs">{item.referenceNo}</span>
+          <h3 className="mt-2.5 line-clamp-2 text-[15px] font-semibold leading-snug text-fg" title={item.title}>
+            {item.title}
+          </h3>
+          <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm text-fg-subtle">
+            <span className="line-clamp-2 min-w-0" title={authority}>
+              {authority}
+            </span>
+            {reference && (
+              <span className="max-w-full truncate font-mono text-xs" title={`Reference: ${item.referenceNo}`}>
+                {reference}
+              </span>
+            )}
           </div>
         </div>
         <RelevanceRing value={item.relevance} />
@@ -139,14 +221,27 @@ function FeedCard({ item, index }: { item: FeedItem; index: number }) {
         </div>
       ) : (
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          <Countdown to={deadline} prefix="Bid closes · " />
+          {unread && !deadline ? (
+            <Pill tone="neutral">
+              <Clock size={11} />
+              Closing date not read yet
+            </Pill>
+          ) : (
+            <Countdown to={deadline} prefix={days !== null && days < 0 ? 'Bid closed · ' : 'Bid closes · '} />
+          )}
           {deadline && (
             <Pill tone="neutral">
               <CalendarDays size={11} />
               {fmtDate(deadline)}
             </Pill>
           )}
-          {item.emd && <Pill tone="warn">EMD {item.emd}</Pill>}
+          {item.emd && (
+            <span className="inline-flex min-w-0 max-w-[16rem]">
+              <Pill tone="warn" title={`EMD ${item.emd}`}>
+                <span className="truncate">EMD {emd}</span>
+              </Pill>
+            </span>
+          )}
           {item.attachment && (
             <Pill tone="neutral">
               <Paperclip size={11} />
@@ -167,9 +262,9 @@ function FeedCard({ item, index }: { item: FeedItem; index: number }) {
               <Pill tone={chip.tone} dot>
                 {chip.label}
               </Pill>
-              {summary?.latestRun?.error && (
-                <span className="line-clamp-1 max-w-md font-mono text-[11px] text-tone-danger-fg" title={summary.latestRun.error}>
-                  {summary.latestRun.error}
+              {chip.failed && (
+                <span className="text-xs text-tone-danger-fg" title={summary?.latestRun?.error ?? undefined}>
+                  It stopped before the report was ready.
                 </span>
               )}
             </>
@@ -190,16 +285,14 @@ function FeedCard({ item, index }: { item: FeedItem; index: number }) {
               <Pill tone={status.tone} dot>
                 {status.label}
               </Pill>
-              <span className="hidden items-center gap-1 text-[11px] text-fg-faint sm:inline-flex">
+              <span className="hidden items-center gap-1 text-[11px] text-fg-subtle sm:inline-flex">
                 matched: {item.matchedKeywords.slice(0, 3).join(' · ')}
               </span>
             </>
           )}
         </div>
         {isEnquiry ? (
-          <Button size="sm" variant="ghost" disabled>
-            Parked until the RFP arrives
-          </Button>
+          <span className="text-xs text-fg-subtle">Parked until the RFP arrives</span>
         ) : chip ? (
           <ButtonLink
             size="sm"
@@ -246,15 +339,19 @@ function SourcesPanel({ scanning }: { scanning: boolean }) {
                   {meta.label}
                   <span className={`h-1.5 w-1.5 rounded-full bg-success-dot ${scanning ? 'animate-pulse' : ''}`} />
                 </div>
-                <div className="truncate text-[11px] text-fg-subtle">{c.detail}</div>
+                <div className="line-clamp-2 text-[11px] text-fg-subtle" title={c.detail}>
+                  {c.detail}
+                </div>
               </div>
-              <div className="shrink-0 text-[10.5px] text-fg-faint">{relTime(c.lastSync)}</div>
+              <div className="shrink-0 text-[10.5px] text-fg-subtle" title={`Last checked ${relTime(c.lastSync)}`}>
+                {relTime(c.lastSync)}
+              </div>
             </li>
           )
         })}
-        <li className="flex items-center gap-2 rounded-xl border border-dashed border-line px-3 py-2 text-xs text-fg-faint">
-          <Plug size={13} />
-          Add a source — state portals, WhatsApp forwards, partner feeds
+        <li className="flex items-start gap-2 px-1 pt-1 text-[11px] text-fg-subtle">
+          <Plug size={13} className="mt-px shrink-0" aria-hidden />
+          More sources can be added — state portals, WhatsApp forwards, partner feeds
         </li>
       </ul>
     </div>
@@ -278,7 +375,7 @@ function WatchProfile() {
           </Pill>
         ))}
       </div>
-      <div className="mt-3 text-[11px] text-fg-faint">
+      <div className="mt-3 text-[11px] text-fg-subtle">
         Excluded: {WATCH_PROFILE.excluded.join(' · ')}
       </div>
     </div>
@@ -296,8 +393,9 @@ function ProfileHealth() {
         <span className="text-2xl font-semibold tracking-tight text-fg">{total}</span>
         <span className="text-xs text-fg-subtle">documents in the repository</span>
       </div>
-      <div className="mt-2 text-xs text-fg-muted">
-        {company.legalName} · GSTIN {company.gstin}
+      <div className="mt-2 text-xs text-fg-muted">{company.legalName}</div>
+      <div className="mt-0.5 text-xs text-fg-subtle">
+        GSTIN <span className="font-mono">{company.gstin}</span>
       </div>
       <div className="mt-3 flex flex-wrap gap-1.5">
         <Pill tone="success" size="xs" dot>
@@ -305,7 +403,7 @@ function ProfileHealth() {
         </Pill>
         {p0 > 0 && (
           <Pill tone="danger" size="xs" dot>
-            {p0} must-have documents missing
+            {count(p0, 'must-have document', 'must-have documents')} missing
           </Pill>
         )}
       </div>
@@ -320,9 +418,10 @@ export default function CommandCenter() {
   const store = useDemoStore()
   const navigate = useNavigate()
   const toast = useToast()
-  const { live, feed, bundles, getSummary, refresh } = useData()
+  const { live, feed, bundles, getBundle, getSummary, refresh } = useData()
   const [scanning, setScanning] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [filter, setFilter] = useState<FeedFilter>('all')
 
   useEffect(() => {
     if (!scanning) return
@@ -388,48 +487,72 @@ export default function CommandCenter() {
   const urgent = bundles.filter((b) => {
     const d = daysUntil(submissionDeadline(b) ?? '')
     // Past deadlines (live mode runs on the real clock) are not "closing".
-    return d !== null && d >= 0 && d <= 14
+    return d !== null && d >= 0 && d <= CLOSING_DAYS
   }).length
+
+  // One answer per feed row, shared by the filter chips and the list under them.
+  const rows = feed.map((item) => ({
+    item,
+    ...rowState(item, store.tender(item.id).status, getBundle(item.id), live ? getSummary(item.id) : undefined),
+  }))
+  const tabs = FILTERS.map((f) => ({ ...f, n: rows.filter(f.match).length }))
+  const showFilters = feed.length >= FILTER_FROM
+  // A chip whose rows are gone (a refresh, a finished analysis) falls back to the full list.
+  const activeTab = (showFilters && tabs.find((f) => f.id === filter && f.n > 0)) || tabs[0]
+  const shown = rows.filter(activeTab.match)
+  const allAnalyzed = tenders.length > 0 && rows.every((r) => r.isEnquiry || r.analyzed)
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       {/* Hero */}
-      <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-        <div className="flex items-center gap-5">
+      <div className="flex flex-col gap-6 xl:flex-row xl:items-end xl:justify-between">
+        <div className="flex min-w-0 items-center gap-5">
           <AiOrb size={84} working={scanning} />
-          <div>
+          <div className="min-w-0">
             <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-brand">
               HIVE · Command Center
             </div>
             <h1 className="mt-1 text-3xl font-semibold tracking-tight text-fg">Good morning, Tender Cell.</h1>
             <p className="mt-1.5 max-w-2xl text-sm text-fg-muted">
               Kieth scanned {CONNECTORS.length} sources overnight.{' '}
-              <span className="text-fg">
-                {tenders.length} tenders and {enquiries.length} enquiry
-              </span>{' '}
-              match the watch profile · {urgent} close within two weeks.
+              {feed.length === 0 ? (
+                <span className="text-fg">Nothing in the feed yet.</span>
+              ) : (
+                <>
+                  <span className="text-fg">
+                    {count(tenders.length, 'tender', 'tenders')} and {count(enquiries.length, 'enquiry', 'enquiries')}
+                  </span>{' '}
+                  {feed.length === 1 ? 'matches' : 'match'} the watch profile · {urgent} {urgent === 1 ? 'closes' : 'close'}{' '}
+                  within two weeks.
+                </>
+              )}
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap gap-2">
+        {/* One primary action: analyze what is new; with nothing new, live mode leads with the upload. */}
+        <div className="flex flex-wrap items-center gap-2 xl:shrink-0 xl:justify-end">
+          {!firstNew && allAnalyzed && (
+            <span className="mr-1 inline-flex items-center gap-1.5 text-xs text-fg-subtle">
+              <CircleCheck size={14} className="text-success-dot" aria-hidden />
+              Every tender is analyzed
+            </span>
+          )}
+          <Button variant="secondary" onClick={() => setScanning(true)} disabled={scanning}>
+            <RefreshCw size={15} className={scanning ? 'animate-spin' : ''} />
+            {live ? (scanning ? 'Refreshing…' : 'Refresh feed') : scanning ? 'Scanning sources…' : 'Re-scan sources'}
+          </Button>
           {live && (
-            <Button variant="secondary" onClick={() => setUploading(true)}>
+            <Button variant={firstNew ? 'secondary' : 'primary'} onClick={() => setUploading(true)}>
               <Upload size={15} />
               Upload an RFP
             </Button>
           )}
-          <Button variant="secondary" onClick={() => setScanning(true)} disabled={scanning}>
-            <RefreshCw size={15} className={scanning ? 'animate-spin' : ''} />
-            {scanning ? 'Scanning sources…' : 'Re-scan sources'}
-          </Button>
-          <Button
-            variant="primary"
-            disabled={!firstNew}
-            onClick={() => firstNew && navigate(`${DEMO_BASE}/tenders/${firstNew.id}?run=1&queue=1`)}
-          >
-            <Sparkles size={15} />
-            {firstNew ? 'Analyze new tenders' : 'Everything analyzed'}
-          </Button>
+          {firstNew && (
+            <Button variant="primary" onClick={() => navigate(`${DEMO_BASE}/tenders/${firstNew.id}?run=1&queue=1`)}>
+              <Sparkles size={15} />
+              Analyze new tenders
+            </Button>
+          )}
         </div>
       </div>
 
@@ -438,7 +561,7 @@ export default function CommandCenter() {
         <StatTile
           label="Relevant this week"
           value={`${tenders.length} + ${enquiries.length}`}
-          hint={`${tenders.length} tenders · ${enquiries.length} inbox enquiry`}
+          hint={`${count(tenders.length, 'tender', 'tenders')} · ${count(enquiries.length, 'inbox enquiry', 'inbox enquiries')}`}
           icon={<Inbox size={16} />}
           tone="brandtone"
         />
@@ -447,15 +570,21 @@ export default function CommandCenter() {
           value={
             analyzed.length ? (
               <span className="flex flex-wrap items-center gap-1.5 text-base">
-                <Pill tone="success">{verdicts.GO} GO</Pill>
-                <Pill tone="warn">{verdicts['CONDITIONAL GO']} COND</Pill>
-                <Pill tone="danger">{verdicts['NO-GO']} NO-GO</Pill>
+                <Pill tone="success" size="md" title={`${verdicts.GO} GO`}>
+                  {verdicts.GO} GO
+                </Pill>
+                <Pill tone="warn" size="md" title={`${verdicts['CONDITIONAL GO']} conditional GO`}>
+                  {verdicts['CONDITIONAL GO']} COND
+                </Pill>
+                <Pill tone="danger" size="md" title={`${verdicts['NO-GO']} NO-GO`}>
+                  {verdicts['NO-GO']} NO-GO
+                </Pill>
               </span>
             ) : (
               <span className="text-fg-faint">—</span>
             )
           }
-          hint={analyzed.length ? `${analyzed.length} of ${tenders.length} analyzed` : 'Run Kieth to decide'}
+          hint={analyzed.length ? `${analyzed.length} of ${tenders.length} analyzed` : 'No tender analyzed yet'}
           icon={<BadgeCheck size={16} />}
           tone="success"
         />
@@ -468,8 +597,18 @@ export default function CommandCenter() {
         />
         <StatTile
           label="Next deadline"
-          value={nextDeadline ? `${nextDeadline.days} days` : '—'}
-          hint={nextDeadline ? `${nextDeadline.b.feed.referenceNo} · ${fmtDate(nextDeadline.d)}` : ''}
+          value={
+            nextDeadline ? (nextDeadline.days === 0 ? 'Today' : count(nextDeadline.days, 'day', 'days')) : '—'
+          }
+          hint={
+            nextDeadline ? (
+              <span title={`${nextDeadline.b.feed.title} · ${nextDeadline.b.feed.referenceNo}`}>
+                {fmtDate(nextDeadline.d)} · {lead(nextDeadline.b.feed.referenceNo, [' (', '; '])}
+              </span>
+            ) : (
+              'No open closing dates'
+            )
+          }
           icon={<CalendarDays size={16} />}
           tone={nextDeadline && nextDeadline.days <= 7 ? 'danger' : 'warn'}
         />
@@ -477,14 +616,42 @@ export default function CommandCenter() {
 
       {/* Main grid */}
       <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <section>
-          <div className="mb-3 flex items-center justify-between">
+        <section className="min-w-0">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-fg">
-              <Satellite size={15} className="text-brand" />
+              <Satellite size={15} className="text-brand" aria-hidden />
               Inbound feed
+              <span className="text-xs font-normal text-fg-subtle">
+                {shown.length === feed.length ? feed.length : `${shown.length} of ${feed.length}`}
+              </span>
             </h2>
             <span className="text-xs text-fg-subtle">Ranked by relevance · newest capture first</span>
           </div>
+          {showFilters && (
+            <div role="group" aria-label="Filter the feed" className="mb-3 flex flex-wrap gap-1.5">
+              {tabs
+                .filter((f) => f.id === 'all' || f.n > 0)
+                .map((f) => {
+                  const on = f.id === activeTab.id
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => setFilter(f.id)}
+                      className={`${chipButton} ${
+                        on
+                          ? 'border-brand-edge bg-brand-soft text-fg'
+                          : 'border-line bg-fill-1 text-fg-muted hover:bg-fill-2 hover:text-fg'
+                      }`}
+                    >
+                      {f.label}
+                      <span className={on ? 'text-fg-muted' : 'text-fg-subtle'}>{f.n}</span>
+                    </button>
+                  )
+                })}
+            </div>
+          )}
           <AnimatePresence>
             {scanning && (
               <motion.div
@@ -498,16 +665,30 @@ export default function CommandCenter() {
                     <span className="ti-radar-sweep absolute inset-0" />
                     <span className="h-1.5 w-1.5 rounded-full bg-brand" />
                   </span>
-                  Sweeping TenderTiger, GeM, CPPP, PRANIT and the tenders@ inbox for new listings…
+                  {live
+                    ? 'Checking for new and updated tenders…'
+                    : 'Sweeping TenderTiger, GeM, CPPP, PRANIT and the tenders@ inbox for new listings…'}
                 </div>
               </motion.div>
             )}
           </AnimatePresence>
-          <div className="space-y-4">
-            {feed.map((item, i) => (
-              <FeedCard key={item.id} item={item} index={i} />
-            ))}
-          </div>
+          {feed.length === 0 ? (
+            <EmptyState
+              icon={<Inbox size={22} />}
+              title="No tenders yet"
+              body={
+                live
+                  ? 'Use "Upload an RFP" above to add the first one.'
+                  : 'Nothing matches the watch profile right now. Re-scan the sources to check again.'
+              }
+            />
+          ) : (
+            <div className="space-y-4">
+              {shown.map((r, i) => (
+                <FeedCard key={r.item.id} item={r.item} index={i} />
+              ))}
+            </div>
+          )}
         </section>
 
         <aside className="space-y-4">

@@ -1,10 +1,11 @@
-import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
 import { Reorder, useDragControls } from 'framer-motion'
 import {
   ArrowDownWideNarrow,
   BookOpenCheck,
+  Briefcase,
   Check,
   ChevronDown,
   ChevronUp,
@@ -12,17 +13,20 @@ import {
   FileCheck,
   FilePlus,
   FileWarning,
+  FolderCheck,
   FolderPlus,
   GripVertical,
   Layers,
   List,
   Paperclip,
+  PencilLine,
   Plus,
   Printer,
   RotateCcw,
   Search,
   Sparkles,
   Undo2,
+  Users,
   X,
   LoaderCircle,
 } from 'lucide-react'
@@ -50,18 +54,26 @@ import {
 } from '../pack/model'
 import { ItemPages } from '../pack/Pages'
 import { downloadWord, packFileName, printPack, settleImages } from '../pack/output'
-import { forgetUpload, nextUploadKey, rememberUpload } from '../pack/uploads'
+import { nextUploadKey, rememberUpload } from '../pack/uploads'
 import { usePaneScale } from '../pack/useScale'
 import '../pack/paper.css'
 import { useDemoStore, type UploadMeta } from '../state/store'
-import { useDocumentUpload, usePackActions } from '../live/feedback'
+import { usePackActions } from '../live/feedback'
+import { ATTACH_ACCEPT, ATTACH_HINT, noteUploads, useAttach, useLiveUpload, type AttachApi, type AttachNote } from '../live/attach'
+import { HeldSuggestions } from '../live/HeldSuggestions'
+import { useHeld, type HeldApi } from '../live/held'
+import { SubmitStrip } from '../live/SubmitStrip'
+import type { RowDoc } from '../live/checklist'
 import { useAuthoring } from '../live/authoring'
 import { PackDownloads } from '../live/PackDownloads'
 import { ItemFilePages, LivePackView } from '../live/PackFile'
-import { keySetSignature, orderSignature, packFileStore, usePackFile } from '../live/packFileState'
-import { usePackWork } from '../lib/packWork'
-import { usePackTeam } from '../lib/packTeam'
-import { SubmissionPanel } from '../live/SubmissionPanel'
+import { usePackFile } from '../live/packFileState'
+import { usePackEdits, type PackEditsApi } from '../live/packEdits'
+import { EditedTag, ROW_BUTTON_PLAIN, ROW_BUTTON_STRONG, WordEditControls } from '../live/WordEdit'
+import { EDIT_HERE_READY, EditHereHost } from '../live/EditHere'
+import { pastWorkPicks, usePackWork } from '../lib/packWork'
+import { teamPicks, usePackTeam } from '../lib/packTeam'
+import { docsStatus, packStatus, readSubView, subViewsFor, teamStatus, withSubView, workStatus, type SubStatus, type SubView } from '../live/subViews'
 import { FactChips } from '../live/Questions'
 import { DraftEditor } from '../live/DraftEditor'
 import { PastWorkPanel } from './PastWorkPanel'
@@ -120,13 +132,18 @@ const SECTION_FIXED: Record<string, { hint: string; packRow: string }> = {
   },
 }
 
-/** Live: attaching or removing a file changes what a made bid pack file should hold, unless it puts the files back as they were. */
-function noteUploads(id: string, before: UploadMeta[], after: UploadMeta[]) {
-  packFileStore.change(
-    id,
-    'uploads',
-    keySetSignature(before.map((u) => u.key)),
-    keySetSignature(after.map((u) => u.key)),
+function AttachNoteLine({ note, className = '' }: { note: AttachNote; className?: string }) {
+  if (note.kind === 'sending')
+    return (
+      <span role="status" className={`flex min-w-0 items-center gap-1.5 text-[11px] text-fg-muted ${className}`}>
+        <LoaderCircle size={11} className="shrink-0 animate-spin" aria-hidden />
+        <span className="min-w-0 truncate">{note.text}</span>
+      </span>
+    )
+  return (
+    <span role={note.kind === 'error' ? 'alert' : 'status'} className={`block min-w-0 break-words text-[11px] ${note.kind === 'error' ? 'text-tone-danger-fg' : 'text-fg-muted'} ${className}`}>
+      {note.text}
+    </span>
   )
 }
 // keys are document names now: escape each other character by its code so two ids never collide
@@ -202,6 +219,17 @@ function ListView({
   onGo,
   openPack,
   onPrint,
+  attachApi,
+  held,
+  pickFileFor,
+  selected,
+  onSelect,
+  editingKey,
+  setEditingKey,
+  wordEdits,
+  onEditHere,
+  menuAsk,
+  onAskEdit,
 }: {
   items: PackItem[]
   byKey: Map<string, PackItem>
@@ -213,14 +241,33 @@ function ListView({
   onGo: (t: TabId) => void
   openPack: (focus?: string) => void
   onPrint: (job: Job) => void
+  /** Attaching files: shared with the "Before you submit" strip. */
+  attachApi: AttachApi
+  /** Live: files the company already holds for the documents still to insert. */
+  held: HeldApi
+  /** Opens the file picker for one document. */
+  pickFileFor: (key: string) => void
+  /** The document picked in the list (null: the first that needs a file). */
+  selected: string | null
+  onSelect: (key: string) => void
+  /** The document whose blanks are being filled. */
+  editingKey: string | null
+  setEditingKey: (key: string | null) => void
+  /** Live: which documents can be edited, and the copies the team already stored. */
+  wordEdits: PackEditsApi
+  /** Opens the in-app editor for a document (by the key its copy is stored under). */
+  onEditHere: (key: string, title: string) => void
+  /** The document whose list of ways to edit was asked for (from the strip, or a row's "Edit"); `n` changes with each ask. */
+  menuAsk: { key: string; n: number } | null
+  /** Asks for a document's ways to edit. */
+  onAskEdit: (key: string) => void
 }) {
   const id = bundle.feed.id
-  const store = useDemoStore()
   const { live } = useData()
   const packActions = usePackActions(id)
-  const sendUpload = useLiveUpload(id)
   // Live with a made file: page numbers are the file's own, so the list, the preview and the pack agree.
-  const madeFile = usePackFile(id).pdf
+  const packFile = usePackFile(id)
+  const madeFile = packFile.pdf
   const pagesOf = (key: string, p?: Paged) => {
     const row = live ? madeFile?.manifest.find((r) => r.key === key && r.startPage > 0) : undefined
     return row ? (row.startPage === row.endPage ? `p. ${row.startPage}` : `pp. ${row.startPage}–${row.endPage}`) : pageRange(p)
@@ -232,9 +279,8 @@ function ListView({
   const teamPeople = ctx.team?.members.length ?? 0
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState<string>(() => (docs.find((d) => d.status === 'missing') ?? docs[0])?.key ?? '')
-  const fileRef = useRef<HTMLInputElement>(null)
-  const [editingKey, setEditingKey] = useState<string | null>(null)
+  const { notes: attachNotes, setNote, removeLocal } = attachApi
+  const setSelected = onSelect
 
   const matches = (d: PackItem, f: Filter) => {
     const s = rowStatus(d)
@@ -250,7 +296,8 @@ function ListView({
   const visible = docs.filter((d) => matches(d, filter) && (!q || `${d.title} ${d.format ?? ''} ${d.owner ?? ''}`.toLowerCase().includes(q)))
 
   // The preview always follows the list: a filter or search that hides the selection moves it.
-  const item = visible.find((d) => d.key === selected) ?? visible[0]
+  const wanted = selected ?? (docs.find((d) => rowStatus(d) === 'missing') ?? docs[0])?.key
+  const item = visible.find((d) => d.key === wanted) ?? visible[0]
   const sysKey = item?.generatedBy ? `sys:${item.generatedBy}` : undefined
   const previewItem = sysKey ? byKey.get(sysKey) : item
   const inPack = item ? order.includes(sysKey ?? item.key) : false
@@ -261,6 +308,37 @@ function ListView({
   const packed = previewItem ? pagedByKey.get(previewItem.key) : undefined
   // A document outside the pack still previews with its own page numbers.
   const shownPaged = previewItem ? (packed ?? paginate([previewItem.key], byKey, bundle).paged[0]) : undefined
+  // Live: the selected document through Word and back (its key in the pack, or the generated page that stands in for it).
+  const wordKey = previewItem?.key ?? ''
+  const canWord = Boolean(wordKey) && wordEdits.editable(wordKey)
+  const wordCopy = canWord ? wordEdits.edit(wordKey) : null
+  // the made file shows the Word copy once it is made (again) after the upload
+  const wordCopyShown = Boolean(madeFile?.manifest.some((r) => r.key === wordKey && r.startPage > 0)) && !packFile.stale && !packFile.busy
+  const itemNote = item ? attachNotes[item.key] : undefined
+  const itemSending = itemNote?.kind === 'sending'
+  // The blanks editor: for a draft with blanks to fill, and the only editor where a document cannot be edited any other way.
+  const blanks = item?.draft?.content.missing.length ?? 0
+  const fillBlanks =
+    live && item?.draft && (blanks > 0 || !canWord) ? (
+      <Button
+        size="sm"
+        variant={!canWord && status === 'draft' && blanks > 0 ? 'primary' : 'secondary'}
+        aria-expanded={editingKey === item.key}
+        title={blanks > 0 ? 'Type in what the records did not give' : 'Change the wording of this draft'}
+        onClick={() => setEditingKey(editingKey === item.key ? null : item.key)}
+      >
+        <PencilLine size={13} aria-hidden />
+        {editingKey === item.key ? 'Close' : blanks > 0 ? 'Fill the blanks' : 'Edit'}
+      </Button>
+    ) : null
+  // One main action at a time. Editable and not yet edited: "Edit" leads (after "Attach file" for a document with no file).
+  const editFirst = canWord && !wordCopy && status !== 'missing'
+  const blanksFirst = !canWord && status === 'draft' && blanks > 0
+  // The rest of what is known about the document, one click away.
+  const [details, setDetails] = useState(false)
+  const detailsId = useId()
+  const shownNote = item?.note && status !== 'missing' ? item.note : ''
+  const hasDetails = Boolean(shownNote || (live && (item?.draft || item?.upload?.facts)))
 
   const select = (key: string) => {
     setSelected(key)
@@ -287,18 +365,8 @@ function ListView({
     toast(inPack ? 'Removed from the bid pack.' : 'Added to the end of the bid pack.', 'ok')
   }
 
-  const attach = (file: File) => {
-    if (!item) return
-    const key = nextUploadKey()
-    rememberUpload(key, file)
-    const meta: UploadMeta = { key, name: file.name, type: file.type, size: file.size, forKey: item.key }
-    const before = store.tender(id).pack?.uploads ?? []
-    store.addUpload(id, meta)
-    if (live) noteUploads(id, before, [...before, meta])
-    toast(`${file.name} attached to “${item.title}”.`, 'ok')
-    // Live: the service stores it against the checklist row and reads its facts.
-    if (live && item.kind === 'doc') sendUpload(meta, file, item.title)
-  }
+  /** The key a document's Word copy is stored under: its own, or the generated page that stands in for it. */
+  const wordKeyOf = (d: PackItem) => (d.generatedBy ? `sys:${d.generatedBy}` : d.key)
 
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
@@ -346,13 +414,17 @@ function ListView({
         >
           {visible.length === 0 && (
             <li role="presentation" className="px-4 py-8 text-center text-sm text-fg-subtle">
-              No documents match.
+              {q ? 'No document matches that search. Clear it, or try another word.' : 'No documents under this filter. Pick All to see every document.'}
             </li>
           )}
           {visible.map((d) => {
             const active = d.key === item?.key
             const s = rowStatus(d)
             const p = pagedByKey.get(d.generatedBy ? `sys:${d.generatedBy}` : d.key)
+            // a row a generated section stands in for has nothing of its own to edit: the section's row has the controls
+            const standIn = Boolean(d.generatedBy && isSectionKey(`sys:${d.generatedBy}`))
+            const note = attachNotes[d.key]
+            const sending = note?.kind === 'sending'
             return (
               <li
                 key={d.key}
@@ -365,7 +437,7 @@ function ListView({
                 }`}
               >
                 <StatusIcon status={s} className="mt-0.5" />
-                <span className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1">
                   <span className={`line-clamp-1 text-sm ${active ? 'font-semibold text-fg' : 'font-medium text-fg-strong'}`} title={d.title}>
                     {d.mandatory && <span className="mr-1 text-warn-dot">★</span>}
                     {d.title}
@@ -400,7 +472,56 @@ function ListView({
                       ) : null}
                     </span>
                   )}
-                </span>
+                  {/* One action per row. A document the team has to supply: attach it (live: a stored file can be replaced). */}
+                  {s === 'missing' || (live && s === 'attached') ? (
+                    <span data-attach-row className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                      <button
+                        type="button"
+                        disabled={sending}
+                        aria-busy={sending}
+                        aria-label={`${s === 'missing' ? 'Attach a file for' : 'Replace the file of'} ${d.title} (${ATTACH_HINT})`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setSelected(d.key)
+                          pickFileFor(d.key)
+                        }}
+                        className={s === 'missing' ? ROW_BUTTON_STRONG : ROW_BUTTON_PLAIN}
+                      >
+                        {sending ? <LoaderCircle size={12} className="animate-spin" aria-hidden /> : <Paperclip size={12} aria-hidden />}
+                        {sending ? 'Sending…' : s === 'missing' ? 'Attach file' : 'Replace file'}
+                      </button>
+                      {!note && <span className="text-[11px] text-fg-subtle">{ATTACH_HINT}</span>}
+                      {s === 'missing' && !note && (held.byKey.get(d.key)?.suggestions.length ?? 0) > 0 && (
+                        <span data-held-chip className="inline-flex items-center gap-1 text-[11px] font-medium text-brand" title="The company already holds a file for this. Select the document to insert it.">
+                          <FolderCheck size={11} aria-hidden />
+                          In the vault
+                        </span>
+                      )}
+                      {note && note.kind !== 'sending' && <AttachNoteLine note={note} className="w-full" />}
+                    </span>
+                  ) : !standIn && wordEdits.editable(wordKeyOf(d)) ? (
+                    // A document HIVE typed: edit it (the preview header has every way to do it).
+                    <span data-edit-row className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label={`Edit ${d.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          // the in-app editor when it is there; else this document's ways to edit, in the preview header
+                          if (EDIT_HERE_READY) {
+                            setSelected(d.key)
+                            onEditHere(wordKeyOf(d), d.title)
+                          } else onAskEdit(d.key)
+                        }}
+                        className={s === 'draft' && !wordEdits.edit(wordKeyOf(d)) ? ROW_BUTTON_STRONG : ROW_BUTTON_PLAIN}
+                      >
+                        <PencilLine size={12} aria-hidden />
+                        Edit
+                      </button>
+                      <EditedTag api={wordEdits} itemKey={wordKeyOf(d)} short />
+                    </span>
+                  ) : null}
+                </div>
                 <StatusPill status={s} />
               </li>
             )
@@ -413,128 +534,17 @@ function ListView({
       </div>
 
       {/* Preview */}
-      <div className={`min-w-0 ${live && item && editingKey === item.key && item.draft ? '' : 'lg:sticky lg:top-[7.25rem]'}`}>
+      {/* self-start: the pane is as tall as itself, not as the list, so it stays in sight while the list scrolls */}
+      <div className={`min-w-0 lg:self-start ${live && item && editingKey === item.key && item.draft ? '' : 'lg:sticky lg:top-[7.25rem]'}`}>
         {item && previewItem && shownPaged && status ? (
           <div className="flex h-[80vh] min-h-0 flex-col overflow-hidden rounded-2xl border border-line bg-card lg:h-[calc(100vh-8.25rem)]">
-            <div className="border-b border-line-subtle px-4 py-3">
-              <div className="line-clamp-2 text-[15px] font-semibold leading-snug text-fg">{item.title}</div>
-              <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
-                <StatusPill status={status} />
-                {item.mandatory && (
-                  <Pill tone="warn" size="xs">
-                    ★ mandatory
-                  </Pill>
-                )}
-                {item.format && (
-                  <Pill tone="neutral" size="xs" className="max-w-[180px]">
-                    {item.format}
-                  </Pill>
-                )}
-                <ClauseChip refText={item.requiredBy} />
-              </div>
-              {live && item.draft && (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-fg-subtle">
-                  <Pill tone="brandtone" size="xs">
-                    Drafted by HIVE · v{item.draft.version}
-                  </Pill>
-                  <span>
-                    {item.draft.pages} page{item.draft.pages > 1 ? 's' : ''}
-                    {item.draft.content.missing.length ? ` · ${item.draft.content.missing.length} blank${item.draft.content.missing.length > 1 ? 's' : ''} to fill` : ' · no blanks'}
-                    {item.draft.content.annexure ? ` · ${item.draft.content.annexure}` : ''}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    aria-expanded={editingKey === item.key}
-                    onClick={() => setEditingKey((k) => (k === item.key ? null : item.key))}
-                  >
-                    {editingKey === item.key ? 'Close editor' : 'Edit draft'}
-                  </Button>
-                  {item.draft.content.missing.length > 0 && (
-                    <span className="block w-full truncate text-fg-faint" title={item.draft.content.missing.join('; ')}>
-                      {item.draft.content.missing.join('; ')}
-                    </span>
-                  )}
+            {/* Short: the title with where it sits in the pack, its state, then what to do next. The rest is behind "Details". */}
+            <div data-preview-header className="border-b border-line-subtle px-4 py-3">
+              <div className="flex min-w-0 items-start gap-3">
+                <div className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold leading-snug text-fg" title={item.title}>
+                  {item.title}
                 </div>
-              )}
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                {status === 'draft' && (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    onClick={() => {
-                      packActions.setApproved([item.key], true)
-                      // live: the made file changes only when it is made again (and it has no DRAFT watermark)
-                      toast(live ? 'Draft approved. Update the bid pack file to include it.' : 'Draft approved — the DRAFT watermark is gone from the pack.', 'ok')
-                    }}
-                  >
-                    <Check size={13} />
-                    Approve draft
-                  </Button>
-                )}
-                {status === 'approved' && (
-                  <Button size="sm" variant="secondary" onClick={() => packActions.setApproved([item.key], false)}>
-                    <Undo2 size={13} />
-                    Undo approval
-                  </Button>
-                )}
-                {status === 'missing' && (
-                  <>
-                    <Button size="sm" variant="primary" onClick={() => fileRef.current?.click()}>
-                      <Paperclip size={13} />
-                      Attach file
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => onGo('plan')}>
-                      View task
-                    </Button>
-                  </>
-                )}
-                {/* a file the service stored (srv:…) has no local copy to remove */}
-                {status === 'attached' && item.upload && !item.upload.key.startsWith('srv:') && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      const u = item.upload
-                      if (!u) return
-                      forgetUpload(u.key)
-                      const before = store.tender(id).pack?.uploads ?? []
-                      store.removeUpload(id, u.key)
-                      if (live) {
-                        noteUploads(id, before, before.filter((x) => x.key !== u.key))
-                        // the store drops a removed file from the order too
-                        if (order.includes(u.key)) packFileStore.change(id, 'order', orderSignature(order), orderSignature(order.filter((k) => k !== u.key)))
-                      }
-                      toast('Attachment removed.', 'ok')
-                    }}
-                  >
-                    <X size={13} />
-                    Remove attachment
-                  </Button>
-                )}
-                {sysKey && inPack && (
-                  <Button size="sm" variant="secondary" onClick={() => openPack(sysKey)}>
-                    <Layers size={13} />
-                    Open in bid pack
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={!packed}
-                  title={packed ? 'Download this document as an editable Word file' : 'Add it to the bid pack to export it'}
-                  onClick={() =>
-                    onPrint({
-                      kind: 'word',
-                      keys: [previewItem.key],
-                      filename: `${packFileName(bundle.feed.referenceNo)}_${(packed?.sno ?? 0).toString().padStart(2, '0')}`,
-                    })
-                  }
-                >
-                  <Download size={13} />
-                  Word
-                </Button>
-                <span className="ml-auto flex items-center gap-2 text-xs text-fg-subtle">
+                <span className="flex shrink-0 items-center gap-2 pt-0.5 text-xs text-fg-subtle">
                   {inPack ? (
                     <span className="font-mono">{pagesOf(previewItem?.key ?? item.key, packed)}</span>
                   ) : item.defaultOut && item.defaultOut !== 'generated' ? (
@@ -551,32 +561,195 @@ function ListView({
                     // still focusable, with the reason read out from the line below
                     aria-disabled={fixedInPack || undefined}
                     aria-describedby={fixedInPack ? FIXED_HINT_ID : undefined}
-                    className={`relative h-5 w-9 shrink-0 rounded-full transition ${inPack ? 'bg-brand' : 'bg-fill-4'}${fixedInPack ? ' cursor-not-allowed opacity-60' : ''}`}
+                    title={fixedInPack ? undefined : inPack ? 'In the bid pack: switch off to take it out' : 'Not in the bid pack: switch on to add it'}
+                    className={`relative h-5 w-9 shrink-0 rounded-full transition focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card ${inPack ? 'bg-brand' : 'bg-fill-4'}${fixedInPack ? ' cursor-not-allowed opacity-60' : ''}`}
                   >
                     <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${inPack ? 'left-[18px]' : 'left-0.5'}`} />
                   </button>
                 </span>
               </div>
+              <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5">
+                <StatusPill status={status} />
+                {item.mandatory && (
+                  <Pill tone="warn" size="xs">
+                    ★ mandatory
+                  </Pill>
+                )}
+                {item.format && (
+                  <Pill tone="neutral" size="xs" className="max-w-[180px]">
+                    {item.format}
+                  </Pill>
+                )}
+                <ClauseChip refText={item.requiredBy} />
+                {live && item.draft && (
+                  <Pill tone="brandtone" size="xs" title={`Drafted by HIVE from the company's records · version ${item.draft.version}`}>
+                    Drafted · v{item.draft.version}
+                  </Pill>
+                )}
+                {live && blanks > 0 && (
+                  <Pill tone="warn" size="xs" title={item.draft?.content.missing.join('; ')}>
+                    {blanks} blank{blanks > 1 ? 's' : ''} to fill
+                  </Pill>
+                )}
+                <EditedTag api={wordEdits} itemKey={wordKey} />
+              </div>
+              <div data-preview-actions className="mt-2.5 flex flex-wrap items-center gap-2">
+                {status === 'missing' && (
+                  <>
+                    <Button size="sm" variant="primary" disabled={itemSending} aria-busy={itemSending} onClick={() => pickFileFor(item.key)}>
+                      {itemSending ? <LoaderCircle size={13} className="animate-spin" aria-hidden /> : <Paperclip size={13} aria-hidden />}
+                      {itemSending ? 'Sending…' : 'Attach file'}
+                    </Button>
+                    <span className="text-[11px] text-fg-subtle">{ATTACH_HINT}</span>
+                  </>
+                )}
+                {live && status === 'attached' && (
+                  <>
+                    <Button size="sm" variant="secondary" disabled={itemSending} aria-busy={itemSending} onClick={() => pickFileFor(item.key)}>
+                      {itemSending ? <LoaderCircle size={13} className="animate-spin" aria-hidden /> : <Paperclip size={13} aria-hidden />}
+                      {itemSending ? 'Sending…' : 'Replace file'}
+                    </Button>
+                    <span className="text-[11px] text-fg-subtle">{ATTACH_HINT}</span>
+                  </>
+                )}
+                {/* Live, a document HIVE typed: "Edit" (here, or through Word), then the team's own copy if there is one. */}
+                <WordEditControls
+                  // the list of ways opens when the strip asks for this document's editing choices
+                  key={`${wordKey}:${menuAsk?.key === item.key ? menuAsk.n : ''}`}
+                  api={wordEdits}
+                  itemKey={wordKey}
+                  title={item.title}
+                  layout="header"
+                  variant={editFirst ? 'primary' : 'secondary'}
+                  menuOpen={menuAsk?.key === item.key}
+                  onEditHere={() => onEditHere(wordKey, item.title)}
+                />
+                {fillBlanks}
+                {status === 'draft' && (
+                  <Button
+                    size="sm"
+                    // one main action at a time: the wording first, approval once it is settled
+                    variant={editFirst || blanksFirst ? 'secondary' : 'primary'}
+                    onClick={() => {
+                      packActions.setApproved([item.key], true)
+                      // live: the made file changes only when it is made again (and it has no DRAFT watermark)
+                      toast(live ? 'Draft approved. Update the bid pack file to include it.' : 'Draft approved — the DRAFT watermark is gone from the pack.', 'ok')
+                    }}
+                  >
+                    <Check size={13} />
+                    Approve draft
+                  </Button>
+                )}
+                {status === 'approved' && (
+                  <Button size="sm" variant="secondary" onClick={() => packActions.setApproved([item.key], false)}>
+                    <Undo2 size={13} />
+                    Undo approval
+                  </Button>
+                )}
+                {/* a file the service stored (srv:…) has no local copy to remove */}
+                {status === 'attached' && item.upload && !item.upload.key.startsWith('srv:') && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      const u = item.upload
+                      if (!u) return
+                      removeLocal(u)
+                      setNote(item.key, null)
+                      toast('Attachment removed.', 'ok')
+                    }}
+                  >
+                    <X size={13} />
+                    Remove attachment
+                  </Button>
+                )}
+                {sysKey && inPack && (
+                  <Button size="sm" variant="secondary" onClick={() => openPack(sysKey)}>
+                    <Layers size={13} />
+                    Open in bid pack
+                  </Button>
+                )}
+                {/* "Edit" above gives the same document as a Word file */}
+                {!canWord && !(live && status === 'missing') && <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={!packed}
+                  title={packed ? 'Download this document as an editable Word file' : 'Add it to the bid pack to export it'}
+                  onClick={() =>
+                    onPrint({
+                      kind: 'word',
+                      keys: [previewItem.key],
+                      filename: `${packFileName(bundle.feed.referenceNo)}_${(packed?.sno ?? 0).toString().padStart(2, '0')}`,
+                    })
+                  }
+                >
+                  <Download size={13} />
+                  Word
+                </Button>}
+                {status === 'missing' && (
+                  <Button size="sm" variant="ghost" onClick={() => onGo('plan')}>
+                    View task
+                  </Button>
+                )}
+                {hasDetails && (
+                  <button
+                    type="button"
+                    onClick={() => setDetails((v) => !v)}
+                    aria-expanded={details}
+                    aria-controls={detailsId}
+                    className="ml-auto inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-fg-subtle hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring"
+                  >
+                    Details
+                    <ChevronDown size={11} className={`transition ${details ? 'rotate-180' : ''}`} aria-hidden />
+                  </button>
+                )}
+              </div>
+              {itemNote && itemNote.kind !== 'sending' && <AttachNoteLine note={itemNote} className="mt-2" />}
+              {/* Live: a file the company already holds for this document, one click from being inserted. */}
+              {live && <HeldSuggestions itemKey={item.key} held={held} className="mt-2.5" />}
               {fixed && (
                 <p id={FIXED_HINT_ID} className="mt-2 text-[11px] text-fg-subtle">
                   {fixed.hint}
                 </p>
               )}
-              {item.note && status !== 'missing' && <Clamp key={item.key} text={item.note} lines={2} className="mt-2 text-xs text-fg-subtle" />}
-              {live && item.upload?.facts && factsUnread(item.upload.facts) && (
-                <div className="mt-2 rounded-lg border border-line-subtle bg-fill-1 px-2.5 py-2 text-xs text-fg-muted">
-                  {item.upload.name}: Stored · Kieth could not read it yet
-                </div>
-              )}
-              {live && item.upload?.facts && !factsUnread(item.upload.facts) && (
-                <div className="mt-2 rounded-lg border border-line-subtle bg-fill-1 px-2.5 py-2">
-                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">Kieth read {item.upload.name}</div>
-                  <FactChips facts={item.upload.facts} className="mt-1" />
-                  {item.upload.facts.summary && <Clamp text={item.upload.facts.summary} lines={2} className="mt-1 text-xs text-fg-muted" />}
+              {hasDetails && (
+                <div id={detailsId} hidden={!details} data-preview-details>
+                  {live && item.draft && (
+                    <p className="mt-2 text-[11px] text-fg-subtle">
+                      Drafted by HIVE · {item.draft.pages} page{item.draft.pages > 1 ? 's' : ''}
+                      {item.draft.content.annexure ? ` · ${item.draft.content.annexure}` : ''}
+                      {blanks > 0 ? ` · Blanks: ${item.draft.content.missing.join('; ')}` : ' · no blanks'}
+                    </p>
+                  )}
+                  {shownNote && <p className="mt-2 text-xs text-fg-subtle">{shownNote}</p>}
+                  {live && item.upload?.facts && factsUnread(item.upload.facts) && (
+                    <div className="mt-2 rounded-lg border border-line-subtle bg-fill-1 px-2.5 py-2 text-xs text-fg-muted">
+                      {item.upload.name}: Stored · Kieth could not read it yet
+                    </div>
+                  )}
+                  {live && item.upload?.facts && !factsUnread(item.upload.facts) && (
+                    <div className="mt-2 rounded-lg border border-line-subtle bg-fill-1 px-2.5 py-2">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">Kieth read {item.upload.name}</div>
+                      <FactChips facts={item.upload.facts} className="mt-1" />
+                      {item.upload.facts.summary && <Clamp text={item.upload.facts.summary} lines={2} className="mt-1 text-xs text-fg-muted" />}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
             <div key={previewItem.key} className="scrollbar-themed min-h-0 flex-1 overflow-y-auto bg-fill-2 p-4">
+              {wordCopy && !wordCopyShown && (
+                <p data-word-copy-note role="status" className="mb-3 flex items-start gap-2 rounded-lg border border-tone-info-bd bg-tone-info-bg px-3 py-2 text-xs text-tone-info-fg">
+                  {packFile.busy && <LoaderCircle size={13} className="mt-px shrink-0 animate-spin" aria-hidden />}
+                  <span className="min-w-0">
+                    {packFile.busy
+                      ? 'Updating the bid pack file with your edited copy…'
+                      : madeFile
+                        ? 'Your edited copy is what prints. These pages are from before it: update the bid pack file to see it.'
+                        : 'Your edited copy is what prints. It shows here once the bid pack file is made.'}
+                  </span>
+                </p>
+              )}
               {live ? (
                 // Live: the part's real pages from the made file; the in-browser preview until there is one.
                 <ItemFilePages slug={id} itemKey={previewItem.key}>
@@ -593,45 +766,10 @@ function ListView({
           </div>
         )}
         {live && item?.draft && editingKey === item.key && (
-          <DraftEditor key={`${item.key}:${item.draft.version}`} slug={id} item={item} onClose={() => setEditingKey(null)} />
+          <DraftEditor key={`${item.key}:${item.draft.version}`} slug={id} item={item} wordCopy={wordCopy} onClose={() => setEditingKey(null)} />
         )}
       </div>
-      <input
-        ref={fileRef}
-        type="file"
-        accept="application/pdf,image/*"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0]
-          if (f) attach(f)
-          e.target.value = ''
-        }}
-      />
     </div>
-  )
-}
-
-/**
- * Live mode: sends an attached PDF to the service (against a checklist row
- * when `forKey` is given) and records the stored id and the facts Kieth read
- * on the upload. Images and failures stay local to this browser.
- */
-function useLiveUpload(id: string) {
-  const store = useDemoStore()
-  const toast = useToast()
-  const upload = useDocumentUpload(id)
-  const { updateUpload } = store
-  return useCallback(
-    (meta: UploadMeta, file: File, forKey?: string) => {
-      if (file.type !== 'application/pdf') return
-      void upload(file, forKey ? { forKey } : { packKey: meta.key }).then((res) => {
-        if (!res) return
-        updateUpload(id, meta.key, { documentId: res.documentId, facts: res.facts, pages: res.pages })
-        if (!res.factsError)
-          toast(`Kieth read ${file.name}: ${res.facts.docType || 'document'}${res.facts.issuer ? ` from ${res.facts.issuer}` : ''}.`, 'ok')
-      })
-    },
-    [upload, updateUpload, id, toast],
   )
 }
 
@@ -1050,7 +1188,7 @@ function PackView({
       </div>
 
       {/* Live preview */}
-      <div ref={cardRef} className="min-w-0 scroll-mt-32 lg:sticky lg:top-[7.25rem]">
+      <div ref={cardRef} className="min-w-0 scroll-mt-32 lg:sticky lg:top-[7.25rem] lg:self-start">
         <div className="flex h-[80vh] min-h-0 flex-col overflow-hidden rounded-2xl border border-line bg-card lg:h-[calc(100vh-8.25rem)]">
           <div className="flex flex-wrap items-center gap-2 border-b border-line-subtle px-4 py-2.5">
             <div className="min-w-0 flex-1">
@@ -1084,8 +1222,10 @@ function PackView({
       <input
         ref={fileRef}
         type="file"
-        accept="application/pdf,image/*"
+        accept={ATTACH_ACCEPT}
         className="hidden"
+        tabIndex={-1}
+        aria-hidden
         onChange={(e) => {
           const f = e.target.files?.[0]
           if (f) {
@@ -1098,11 +1238,63 @@ function PackView({
             pendingScroll.current = key
             commit([...order, key])
             toast(`${f.name} added to the end of the pack.`, 'ok')
-            if (live) sendUpload(meta, f)
+            if (live) void sendUpload(meta, f)
           }
           e.target.value = ''
         }}
       />
+    </div>
+  )
+}
+
+// ── Sub-views ──────────────────────────────────────────────────────────────
+
+const SUB_META: Record<SubView, { label: string; icon: typeof List }> = {
+  docs: { label: 'Documents', icon: List },
+  work: { label: 'Past work', icon: Briefcase },
+  team: { label: 'Team', icon: Users },
+  pack: { label: 'Bid pack', icon: BookOpenCheck },
+}
+
+/** The mark beside a sub-view's name: a tick when all is covered, an amber count for what is open. */
+function SubMark({ status }: { status: SubStatus }) {
+  if (status.kind === 'none') return null
+  return (
+    <span data-sub-status={status.kind} title={status.title} className="inline-flex items-center">
+      {status.kind === 'ok' && <Check size={12} strokeWidth={3} className="text-success-dot" aria-hidden />}
+      {status.kind === 'open' && (
+        <span className="rounded-full border border-tone-warn-bd bg-tone-warn-bg px-1.5 font-mono text-[10px] font-semibold leading-4 text-tone-warn-fg">{status.n}</span>
+      )}
+      {status.kind === 'count' && <span className="font-mono text-[10px] text-fg-faint">{status.n}</span>}
+      {status.kind === 'changed' && <span className="h-1.5 w-1.5 rounded-full bg-warn-dot" aria-hidden />}
+      <span className="sr-only">: {status.title}</span>
+    </span>
+  )
+}
+
+/** The switch between the tab's sub-views, in the header card. */
+function SubViewSwitch({ views, current, status, onPick }: { views: SubView[]; current: SubView; status: Record<SubView, SubStatus>; onPick: (v: SubView) => void }) {
+  return (
+    <div className="scrollbar-themed flex max-w-full overflow-x-auto rounded-lg border border-line bg-fill-1 p-0.5" role="group" aria-label="Documents view">
+      {views.map((v) => {
+        const Icon = SUB_META[v].icon
+        return (
+          <button
+            key={v}
+            type="button"
+            data-sub-view={v}
+            aria-pressed={current === v}
+            onClick={() => onPick(v)}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring ${
+              current === v ? 'bg-fill-4 text-fg' : 'text-fg-muted hover:text-fg'
+            }`}
+          >
+            <Icon size={13} aria-hidden />
+            {SUB_META[v].label}
+            <SubMark status={status[v]} />
+          </button>
+        )
+      })}
     </div>
   )
 }
@@ -1113,11 +1305,12 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
   const id = bundle.feed.id
   const store = useDemoStore()
   const [params, setParams] = useSearchParams()
-  const view = params.get('view') === 'pack' ? 'pack' : 'list'
   const [packFocus, setPackFocus] = useState<string | null>(null)
   const [job, setJob] = useState<Job | null>(null)
   const pack = store.tender(id).pack
   const { company, experience, live, getExtras, getSummary, brandLogo } = useData()
+  // Which part of the tab shows: the documents (default), Past work, Team or the bid pack. Kept in the URL.
+  const sub = readSubView(params, live)
   const serverPack = live ? getExtras(id)?.pack : undefined
 
   const serverUploads = serverPack?.uploads
@@ -1134,6 +1327,8 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
   const pastWork = live && work.jobs.length > 0
   const people = usePackTeam(id, live)
   const team = live && people.members.length > 0
+  const workCriteria = useSyncExternalStore(pastWorkPicks.subscribe, () => (live ? pastWorkPicks.get(id) : null), () => (live ? pastWorkPicks.get(id) : null))
+  const teamRoles = useSyncExternalStore(teamPicks.subscribe, () => (live ? teamPicks.get(id) : null), () => (live ? teamPicks.get(id) : null))
   const items = useMemo(
     () => buildItems(bundle, company.repository, pack, serverUploads, drafts, pastWork, team),
     [bundle, company, pack, serverUploads, drafts, pastWork, team],
@@ -1167,36 +1362,95 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
     if (serverPack.approved.length) store.setApproved(id, serverPack.approved, true)
   }, [live, serverPack, pack, byKey, store, id])
 
+  // Live: the documents the bid pack file prints a "To be inserted" page for (as the made file and the service's check say).
+  const packFile = usePackFile(id)
+  const checklist = live ? getExtras(id)?.checklist : undefined
+  const madeToInsert = packFile.pdf?.toInsert
+  const toInsert = useMemo(() => {
+    const keys = new Set<string>()
+    if (!live) return keys
+    for (const t of madeToInsert ?? []) keys.add(t.key)
+    for (const i of checklist?.items ?? []) if (i.kind === 'unembedded') for (const k of i.keys) keys.add(k)
+    return keys
+  }, [live, madeToInsert, checklist])
   // A checklist row the pack generates (covering letter, compliance table) only counts while its page is in the pack.
+  // Live: a document with a format but nothing typed or attached yet still needs its file, whatever the row says.
   const rowStatus = useCallback(
-    (d: PackItem): RowStatus => (d.generatedBy && !pagedByKey.has(`sys:${d.generatedBy}`) ? 'out' : d.status),
-    [pagedByKey],
+    (d: PackItem): RowStatus =>
+      d.generatedBy && !pagedByKey.has(`sys:${d.generatedBy}`)
+        ? 'out'
+        : (d.status === 'draft' || d.status === 'approved') && !d.draft && toInsert.has(d.key)
+          ? 'missing'
+          : d.status,
+    [pagedByKey, toInsert],
   )
   const docs = items.filter((i) => i.kind === 'doc')
   const readyCount = docs.filter((d) => READY.includes(rowStatus(d))).length
-  const missingCount = docs.filter((d) => d.status === 'missing').length
-  // Live: changes whenever what the service checks changes (a new analysis, what is in the pack, approvals, drafts, stored files, past-work jobs, picked people).
+  const missingCount = docs.filter((d) => rowStatus(d) === 'missing').length
+  const wordEdits = usePackEdits(id)
+  const wordCopies = wordEdits.signature
+  // Live: changes whenever what the service checks changes (a new analysis, what is in the pack, approvals, drafts, stored files, past-work jobs, picked people, Word copies).
   const packVersion = JSON.stringify([
     live ? (getSummary(id)?.reportVersion ?? null) : null,
     [...order].sort(),
     items.filter((i) => i.status === 'approved').map((i) => i.key),
     authored?.map((a) => `${a.key}@${a.version}`) ?? [],
     Object.keys(serverUploads ?? {}).sort(),
+    // files this browser attached, once the service has them
+    (pack?.uploads ?? []).map((u) => u.documentId).filter(Boolean).sort(),
     work.jobs.map((j) => j.jobId),
     people.members.map((m) => m.personId),
+    wordCopies,
   ])
 
-  const setView = (next: 'list' | 'pack', focus?: string) => {
+  // Attaching a file to a document: one picker for the list, the preview header and the strip.
+  const attachApi = useAttach(id, items, order)
+  // Live: files the company already holds for the documents still to insert. Inserting one (or taking
+  // it out) changes what a made bid pack file should hold, so that file is made again.
+  const madeFile = useRef(packFile)
+  useEffect(() => {
+    madeFile.current = packFile
+  }, [packFile])
+  const onHeldChanged = useCallback(() => {
+    if (madeFile.current.pdf) void madeFile.current.regenerate()
+  }, [])
+  const held = useHeld(id, live, packVersion, onHeldChanged)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const attachFor = useRef<string | null>(null)
+  const pickFileFor = (key: string) => {
+    attachFor.current = key
+    fileRef.current?.click()
+  }
+  // The document picked in the list, and the one whose blanks are being filled (the strip sets both).
+  const [selected, setSelected] = useState<string | null>(null)
+  const [editingKey, setEditingKey] = useState<string | null>(null)
+  // The document whose ways to edit were asked for from the strip, and the one open in the in-app editor.
+  const [menuAsk, setMenuAsk] = useState<{ key: string; n: number } | null>(null)
+  const [hereDoc, setHereDoc] = useState<{ key: string; title: string } | null>(null)
+  // What the strip needs of each document, and the ones whose file the service already has.
+  const stripDocs = useMemo(() => new Map<string, RowDoc>(items.map((i) => [i.key, { key: i.key, status: i.status, drafted: Boolean(i.draft) }])), [items])
+  const stored = useMemo(() => new Set(items.filter((i) => i.upload?.documentId).map((i) => i.key)), [items])
+
+  const setSub = (next: SubView, focus?: string) => {
     setPackFocus(focus ?? null)
-    const p = new URLSearchParams(params)
-    if (next === 'pack') p.set('view', 'pack')
-    else p.delete('view')
-    setParams(p, { replace: true })
+    setParams(withSubView(params, next), { replace: true })
+  }
+
+  // The small mark on each sub-view: what is still open there.
+  const packOpen = useMemo(() => {
+    const r = readiness(order, byKey)
+    return r.missing.length + r.drafts.length
+  }, [order, byKey])
+  const subStatus: Record<SubView, SubStatus> = {
+    docs: docsStatus(missingCount, docs.length),
+    work: workStatus(workCriteria),
+    team: teamStatus(teamRoles),
+    pack: packStatus({ pages: live ? (packFile.pdf?.pages ?? null) : null, stale: packFile.stale, open: live ? 0 : packOpen }),
   }
 
   const header: ReactNode = (
-    <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-card px-4 py-3">
-      <div className="min-w-0 flex-1">
+    <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2.5 rounded-2xl border border-line bg-card px-4 py-3">
+      <div className="min-w-0 flex-1 basis-40">
         <div className="flex flex-wrap items-baseline gap-x-2">
           <span className="text-[15px] font-semibold text-fg">Documents</span>
           <span className="text-xs text-fg-subtle">
@@ -1205,27 +1459,7 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
         </div>
         <Meter value={docs.length ? readyCount / docs.length : 0} tone="success" className="mt-1.5 max-w-sm" height={4} />
       </div>
-      <div className="flex rounded-lg border border-line bg-fill-1 p-0.5" role="group" aria-label="Documents view">
-        {(
-          [
-            ['list', 'Documents', <List key="l" size={13} />],
-            ['pack', 'Bid pack', <BookOpenCheck key="p" size={13} />],
-          ] as const
-        ).map(([v, label, icon]) => (
-          <button
-            key={v}
-            type="button"
-            aria-pressed={view === v}
-            onClick={() => setView(v)}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
-              view === v ? 'bg-fill-4 text-fg' : 'text-fg-muted hover:text-fg'
-            }`}
-          >
-            {icon}
-            {label}
-          </button>
-        ))}
-      </div>
+      <SubViewSwitch views={subViewsFor(live)} current={sub} status={subStatus} onPick={(v) => setSub(v)} />
       {live && (
         <Button
           size="sm"
@@ -1233,28 +1467,66 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
           disabled={authoring.busy}
           aria-busy={authoring.busy}
           onClick={() => void authoring.draft({ force: Boolean(drafts?.size) })}
-          title="Kieth reads the RFP's prescribed formats once and fills every document it can from the company facts; nothing is invented, blanks stay blank"
+          title="Kieth fills every document the tender gives a format for, from the company's records. Nothing is made up: what is not on record stays blank"
         >
           {authoring.busy ? <LoaderCircle size={13} className="animate-spin" /> : <Sparkles size={13} />}
           {authoring.busy ? 'Drafting…' : drafts?.size ? 'Redraft documents' : 'Draft the documents'}
         </Button>
       )}
-      {/* Live: the pack rendered by the service, next to the in-browser print / Word copies. */}
-      {live && <PackDownloads slug={id} />}
+      {/* Live: the bid pack file's downloads. While nothing is drafted yet, drafting is the step to take, so they stay quiet. */}
+      {live && <PackDownloads slug={id} quiet={!drafts?.size} />}
     </div>
   )
 
-  // Live: the checklist, Past work and Team, kept mounted across a view switch (Past work and Team publish the picks the pack reads).
-  const panels = live ? (
-    <div key="panels" className={view === 'pack' ? 'mt-4' : undefined}>
-      <SubmissionPanel slug={id} items={items} order={order} version={packVersion} />
-      <PastWorkPanel tenderId={id} />
-      <TeamPanel tenderId={id} />
-    </div>
-  ) : null
-  const body = (
-    <Fragment key="body">
-      {view === 'list' ? (
+  /** From the strip: the document picked in the list, with its editor open when it has blanks to fill. */
+  const showInList = (key: string, edit: boolean) => {
+    const item = byKey.get(key)
+    // a row a generated page stands in for is picked by its own key
+    setSelected(key)
+    const storedAs = item?.generatedBy ? `sys:${item.generatedBy}` : key
+    const choices = edit && wordEdits.editable(storedAs)
+    // the ways to edit it, where there is a choice; else the blanks editor of a draft
+    setMenuAsk((prev) => (choices ? { key, n: (prev?.n ?? 0) + 1 } : null))
+    setEditingKey(edit && !choices && item?.draft ? key : null)
+    if (sub !== 'docs') setSub('docs')
+  }
+
+  const builder = (
+    <PackView
+      items={items}
+      byKey={byKey}
+      order={order}
+      pagedByKey={pagedByKey}
+      ctx={ctx}
+      bundle={bundle}
+      initialFocus={packFocus}
+      onPrint={setJob}
+      busy={job !== null}
+    />
+  )
+
+  return (
+    <div data-documents-sub={sub}>
+      {header}
+      {/* Live: what is left before submitting, compact; out of the way on Past work and Team. */}
+      {live && (
+        <div hidden={sub === 'work' || sub === 'team'}>
+          <SubmitStrip
+            slug={id}
+            version={packVersion}
+            docs={stripDocs}
+            stored={stored}
+            notes={attachApi.notes}
+            on={{
+              onAttach: pickFileFor,
+              onEdit: (key) => showInList(key, true),
+              onShow: (key) => showInList(key, false),
+              onOpenCv: () => setSub('team'),
+            }}
+          />
+        </div>
+      )}
+      {sub === 'docs' && (
         <ListView
           items={items}
           byKey={byKey}
@@ -1264,45 +1536,56 @@ export default function DocumentsTab({ bundle, onGo }: { bundle: TenderBundle; o
           bundle={bundle}
           rowStatus={rowStatus}
           onGo={onGo}
-          openPack={(focus) => setView('pack', focus)}
+          openPack={(focus) => setSub('pack', focus)}
           onPrint={setJob}
-        />
-      ) : live ? (
-        // Live: the file HIVE made, once there is one; the builder below stays one click away (Arrange).
-        <LivePackView slug={id} focus={packFocus}>
-          <PackView
-            items={items}
-            byKey={byKey}
-            order={order}
-            pagedByKey={pagedByKey}
-            ctx={ctx}
-            bundle={bundle}
-            initialFocus={packFocus}
-            onPrint={setJob}
-            busy={job !== null}
-          />
-        </LivePackView>
-      ) : (
-        <PackView
-          items={items}
-          byKey={byKey}
-          order={order}
-          pagedByKey={pagedByKey}
-          ctx={ctx}
-          bundle={bundle}
-          initialFocus={packFocus}
-          onPrint={setJob}
-          busy={job !== null}
+          attachApi={attachApi}
+          held={held}
+          pickFileFor={pickFileFor}
+          selected={selected}
+          onSelect={(key) => {
+            setSelected(key)
+            setMenuAsk(null)
+          }}
+          editingKey={editingKey}
+          setEditingKey={setEditingKey}
+          wordEdits={wordEdits}
+          onEditHere={(key, title) => setHereDoc({ key, title })}
+          menuAsk={menuAsk}
+          onAskEdit={(key) => showInList(key, true)}
         />
       )}
-    </Fragment>
-  )
-
-  return (
-    <div>
-      {header}
-      {/* Live, Bid pack view: the file and its strip come first, the panels under it (keyed, so moving them keeps their state). */}
-      {live && view === 'pack' ? [body, panels] : [panels, body]}
+      {/* Live: the file HIVE made, once there is one; the builder stays one click away (Arrange). */}
+      {sub === 'pack' && (live ? <LivePackView slug={id} focus={packFocus}>{builder}</LivePackView> : builder)}
+      {/* Live: Past work and Team show in their own sub-views only. They stay mounted, because they hold the
+          picks the document list and the bid pack read. */}
+      {live && (
+        <>
+          <div data-sub-panel="work" hidden={sub !== 'work'}>
+            <PastWorkPanel tenderId={id} />
+          </div>
+          <div data-sub-panel="team" hidden={sub !== 'team'}>
+            <TeamPanel tenderId={id} />
+          </div>
+        </>
+      )}
+      <input
+        ref={fileRef}
+        type="file"
+        accept={ATTACH_ACCEPT}
+        className="hidden"
+        tabIndex={-1}
+        aria-hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          const forKey = attachFor.current
+          if (f && forKey) attachApi.attach(f, forKey)
+          e.target.value = ''
+        }}
+      />
+      {/* Live: the in-app editor, over the page. What it saves is the copy that prints, so the file is made again. */}
+      {live && hereDoc && (
+        <EditHereHost slug={id} itemKey={hereDoc.key} title={hereDoc.title} onClose={() => setHereDoc(null)} onSaved={() => void wordEdits.saved()} />
+      )}
       <PrintHost job={job} ctx={ctx} onDone={done} />
     </div>
   )

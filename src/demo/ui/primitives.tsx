@@ -1,11 +1,11 @@
-import { useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { Link, type LinkProps } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ChevronRight, CircleCheck, CircleX, Clock, FileText, Mail, TriangleAlert } from 'lucide-react'
 import type { Basis, ComplianceStatus, DocStatus, FeedSource, Severity, Verdict } from '../data/types'
 import { complianceTone, docTone, DOT, DOT_VAR, PILL, TEXT, type Tone } from './tones'
 import { SOURCE_META } from '../data/feed'
-import { daysLabel, daysUntil, initials, urgencyTone } from '../lib/format'
+import { daysLabel, daysUntil, fmtDate, initials, isIsoDate, urgencyTone } from '../lib/format'
 import { useSectionOpen } from './useSections'
 
 // ── Pills & chips ──────────────────────────────────────────────────────────
@@ -32,13 +32,19 @@ export function Pill({
       : size === 'md'
         ? 'px-2.5 py-1 text-xs'
         : 'px-2 py-0.5 text-[11px]'
+  // A truncated pill can still be read: plain-text labels double as the tooltip.
+  const plain = typeof children === 'string' || typeof children === 'number'
+  const tip = title ?? (plain ? String(children) : undefined)
   return (
     <span
-      title={title}
+      title={tip}
       className={`inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border font-medium ${PILL[tone]} ${sz} ${className}`}
     >
       {dot && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${DOT[tone]}`} aria-hidden />}
-      <span className="inline-flex min-w-0 items-center gap-1.5 truncate">{children}</span>
+      {/* Plain text needs a block box for the ellipsis to draw; mixed content keeps its own row. */}
+      <span className={plain ? 'min-w-0 truncate' : 'inline-flex min-w-0 items-center gap-1.5 truncate'}>
+        {children}
+      </span>
     </span>
   )
 }
@@ -65,14 +71,14 @@ export function VerdictBadge({
         className={`ti-glow inline-flex items-center gap-2 whitespace-nowrap rounded-xl border px-4 py-2 text-sm font-semibold tracking-wide ${PILL[v.tone]} ${className}`}
         style={{ ['--ti-glow' as string]: DOT_VAR[v.tone] }}
       >
-        <v.Icon size={18} />
+        <v.Icon size={18} aria-hidden />
         {v.label}
       </span>
     )
   }
   return (
     <Pill tone={v.tone} className={className}>
-      <v.Icon size={12} />
+      <v.Icon size={12} aria-hidden />
       {v.label}
     </Pill>
   )
@@ -139,6 +145,8 @@ export function BasisChip({ basis }: { basis?: Basis }) {
   return (
     <span
       title={b.label}
+      aria-label={b.label}
+      role="img"
       className={`inline-grid h-4.5 w-4.5 shrink-0 place-items-center rounded border font-mono text-[10px] font-bold ${PILL[b.tone]}`}
     >
       {basis}
@@ -175,9 +183,17 @@ export function SourceBadge({
 export function Countdown({ to, prefix = '', className = '' }: { to?: string; prefix?: string; className?: string }) {
   const d = to ? daysUntil(to) : null
   const tone = urgencyTone(d)
+  // Tooltip: the date as the rest of the app prints it, with the time when the tender gives one.
+  let tip = to
+  if (to && isIsoDate(to)) {
+    const time = to.includes('T')
+      ? new Date(to).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })
+      : ''
+    tip = time ? `${fmtDate(to)}, ${time}` : fmtDate(to)
+  }
   return (
-    <Pill tone={tone} className={className} title={to}>
-      <Clock size={11} />
+    <Pill tone={tone} className={className} title={tip}>
+      <Clock size={11} aria-hidden />
       {prefix}
       {daysLabel(d)}
     </Pill>
@@ -215,7 +231,8 @@ export function Clamp({
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="mt-1 text-xs font-medium text-brand transition hover:underline"
+          aria-expanded={open}
+          className="mt-1 rounded text-xs font-medium text-brand transition hover:underline"
         >
           {open ? 'Show less' : 'Read more'}
         </button>
@@ -248,7 +265,8 @@ export function MoreList<T>({
         <button
           type="button"
           onClick={() => setAll((v) => !v)}
-          className="mt-2 text-xs font-medium text-brand transition hover:underline"
+          aria-expanded={all}
+          className="mt-2 rounded text-xs font-medium text-brand transition hover:underline"
         >
           {all ? 'Show fewer' : `Show all ${items.length} ${noun}`}
         </button>
@@ -302,14 +320,14 @@ export function Section({
           type="button"
           onClick={() => setOpen(!open)}
           aria-expanded={open}
-          className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+          className="flex min-w-0 flex-1 items-start gap-2.5 rounded-md text-left"
         >
           <span
             className={`mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md border border-line bg-fill-2 text-fg-subtle transition ${
               open ? 'rotate-90 text-brand' : ''
             }`}
           >
-            <ChevronRight size={14} />
+            <ChevronRight size={14} aria-hidden />
           </span>
           <span className="min-w-0">
             {(eyebrow || number) && (
@@ -383,11 +401,14 @@ export function Meter({
   tone = 'brandtone',
   className = '',
   height = 6,
+  label,
 }: {
   value: number // 0..1
   tone?: Tone
   className?: string
   height?: number
+  /** What the bar measures, for screen readers. */
+  label?: string
 }) {
   const v = Math.max(0, Math.min(1, value))
   return (
@@ -395,6 +416,7 @@ export function Meter({
       className={`w-full overflow-hidden rounded-full bg-fill-3 ${className}`}
       style={{ height }}
       role="progressbar"
+      aria-label={label}
       aria-valuenow={Math.round(v * 100)}
       aria-valuemin={0}
       aria-valuemax={100}
@@ -463,9 +485,13 @@ export function EmptyState({
     <div
       className={`flex flex-col items-center justify-center rounded-2xl border border-dashed border-line px-6 py-10 text-center ${className}`}
     >
-      {icon && <div className="mb-3 text-fg-faint">{icon}</div>}
+      {icon && (
+        <div className="mb-3 text-fg-faint" aria-hidden>
+          {icon}
+        </div>
+      )}
       <div className="text-sm font-medium text-fg">{title}</div>
-      {body && <div className="mt-1 max-w-sm text-xs text-fg-subtle">{body}</div>}
+      {body && <div className="mt-1 max-w-sm text-xs leading-relaxed text-fg-subtle">{body}</div>}
     </div>
   )
 }
@@ -476,11 +502,16 @@ type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
 const VARIANT: Record<Variant, string> = {
   primary:
     'bg-brand-gradient text-white shadow-lg shadow-purple-900/25 hover-brand-gradient disabled:bg-none disabled:bg-fill-4 disabled:text-fg-faint disabled:shadow-none',
+  // A disabled button does not light up on hover.
   secondary:
-    'border border-line bg-fill-2 text-fg-strong hover:bg-fill-4 hover:text-fg disabled:text-fg-faint',
-  ghost: 'text-fg-muted hover:bg-fill-2 hover:text-fg disabled:text-fg-faint',
-  danger: 'border border-tone-danger-bd bg-tone-danger-bg text-tone-danger-fg hover:bg-tone-danger-bg/80',
+    'border border-line bg-fill-2 text-fg-strong hover:bg-fill-4 hover:text-fg disabled:text-fg-faint disabled:hover:bg-fill-2 disabled:hover:text-fg-faint',
+  ghost:
+    'text-fg-muted hover:bg-fill-2 hover:text-fg disabled:text-fg-faint disabled:hover:bg-transparent disabled:hover:text-fg-faint',
+  danger:
+    'border border-tone-danger-bd bg-tone-danger-bg text-tone-danger-fg hover:bg-tone-danger-bg/80 disabled:opacity-60 disabled:hover:bg-tone-danger-bg',
 }
+// Keyboard focus: a solid brand outline, visible on every variant in both themes.
+const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand'
 const SIZE = {
   sm: 'h-8 px-3 text-xs gap-1.5 rounded-lg',
   md: 'h-9.5 px-4 text-sm gap-2 rounded-lg',
@@ -497,11 +528,56 @@ export function Button({
   return (
     <button
       type="button"
-      className={`inline-flex items-center justify-center whitespace-nowrap font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring disabled:cursor-not-allowed ${VARIANT[variant]} ${SIZE[size]} ${className}`}
+      className={`inline-flex items-center justify-center whitespace-nowrap font-medium transition ${FOCUS} disabled:cursor-not-allowed ${VARIANT[variant]} ${SIZE[size]} ${className}`}
       {...rest}
     >
       {children}
     </button>
+  )
+}
+
+/**
+ * A button that asks once before it acts: the first click arms it (the label
+ * changes to `confirmLabel`), a second click within a few seconds runs
+ * `onConfirm`. For actions that cost time or replace work.
+ */
+export function ConfirmButton({
+  onConfirm,
+  confirmLabel,
+  armedVariant = 'danger',
+  timeout = 4000,
+  variant = 'secondary',
+  children,
+  ...rest
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onClick'> & {
+  onConfirm: () => void
+  confirmLabel: ReactNode
+  armedVariant?: Variant
+  timeout?: number
+  variant?: Variant
+  size?: keyof typeof SIZE
+}) {
+  const [armed, setArmed] = useState(false)
+  useEffect(() => {
+    if (!armed) return
+    const t = window.setTimeout(() => setArmed(false), timeout)
+    return () => window.clearTimeout(t)
+  }, [armed, timeout])
+  return (
+    <Button
+      {...rest}
+      variant={armed ? armedVariant : variant}
+      onClick={() => {
+        if (!armed) {
+          setArmed(true)
+          return
+        }
+        setArmed(false)
+        onConfirm()
+      }}
+    >
+      {armed ? confirmLabel : children}
+    </Button>
   )
 }
 
@@ -514,7 +590,7 @@ export function ButtonLink({
 }: LinkProps & { variant?: Variant; size?: keyof typeof SIZE }) {
   return (
     <Link
-      className={`inline-flex items-center justify-center whitespace-nowrap font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring ${VARIANT[variant]} ${SIZE[size]} ${className}`}
+      className={`inline-flex items-center justify-center whitespace-nowrap font-medium transition ${FOCUS} ${VARIANT[variant]} ${SIZE[size]} ${className}`}
       {...rest}
     >
       {children}
@@ -526,7 +602,7 @@ export function ButtonLink({
 
 export function TableWrap({ children, className = '' }: { children: ReactNode; className?: string }) {
   return (
-    <div className={`scrollbar-themed overflow-x-auto rounded-xl border border-line ${className}`}>
+    <div className={`scrollbar-themed max-w-full overflow-x-auto rounded-xl border border-line ${className}`}>
       <table className="w-full min-w-[640px] border-collapse">{children}</table>
     </div>
   )

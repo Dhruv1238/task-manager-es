@@ -6,6 +6,7 @@ import type { PackFiles, PackPdfFile, PastWorkCriterion, SubmissionChecklist } f
 import { BUNDLES } from '../data/index'
 import { DataCtx, NO_EXTRAS, STATIC_DATA, type DemoData } from '../data/useData'
 import { pastWorkPicks } from '../lib/packWork'
+import { buildItems } from '../pack/model'
 import { INITIAL_PAST_WORK, NO_BLOCK_CHOICES, normalizeCriterion, type PastWorkState } from '../lib/pastWork'
 import DocumentsTab from '../report/DocumentsTab'
 import { PastWorkView, type PastWorkPackLine } from '../report/PastWorkPanel'
@@ -333,12 +334,13 @@ describe('DocumentsTab', () => {
     for (const b of BUNDLES) pastWorkPicks.set(b.feed.id, null)
   })
 
-  const renderTab = (data: DemoData, view: 'list' | 'pack', bundle = BUNDLES[0]) =>
+  const SUB = { list: '', pack: '&sub=pack', work: '&sub=past-work', team: '&sub=team' }
+  const renderTab = (data: DemoData, view: keyof typeof SUB, bundle = BUNDLES[0]) =>
     renderToStaticMarkup(
       <DataCtx.Provider value={data}>
         <DemoStoreProvider>
           <ToastProvider>
-            <MemoryRouter initialEntries={[`/demo/t/${bundle.feed.id}?tab=documents${view === 'pack' ? '&view=pack' : ''}`]}>
+            <MemoryRouter initialEntries={[`/demo/t/${bundle.feed.id}?tab=documents${SUB[view]}`]}>
               <DocumentsTab bundle={bundle} onGo={noop} />
             </MemoryRouter>
           </ToastProvider>
@@ -378,18 +380,87 @@ describe('DocumentsTab', () => {
     expect(renderTab(data, 'pack', b)).toContain('Changed since this file was made')
   })
 
-  it('live, Bid pack view: the file and its strip come first, the checklist and Past work under it; the list view keeps them on top', () => {
+  it('sub-views: the documents first by default; Past work and Team only in their own; the bid pack in its own', () => {
     const b = BUNDLES[1]
     const data = liveData(b.feed.id, files(wirePdf()))
-    const pack = renderTab(data, 'pack', b)
-    const strip = pack.indexOf('data-pack-file=')
-    expect(strip).toBeGreaterThan(-1)
-    expect(pack.indexOf('Before you submit')).toBeGreaterThan(strip)
-    expect(pack.indexOf('data-past-work')).toBeGreaterThan(pack.indexOf('In this file'))
+    const shown = (html: string, panel: 'work' | 'team') => !html.includes(`data-sub-panel="${panel}" hidden=""`)
     const list = renderTab(data, 'list', b)
-    expect(list.indexOf('Before you submit')).toBeGreaterThan(-1)
-    expect(list.indexOf('Before you submit')).toBeLessThan(list.indexOf('aria-label="Documents"'))
-    expect(list.indexOf('data-past-work')).toBeLessThan(list.indexOf('aria-label="Documents"'))
+    expect(list).toContain('data-documents-sub="docs"')
+    expect(list).toContain('aria-label="Documents"')
+    expect(list).not.toContain('data-pack-file=')
+    // the panels stay mounted (they hold the picks the list reads) but out of sight
+    expect(shown(list, 'work')).toBe(false)
+    expect(shown(list, 'team')).toBe(false)
+    expect(list.indexOf('aria-label="Documents"')).toBeLessThan(list.indexOf('data-past-work'))
+
+    const work = renderTab(data, 'work', b)
+    expect(work).toContain('data-documents-sub="work"')
+    expect(shown(work, 'work')).toBe(true)
+    expect(shown(work, 'team')).toBe(false)
+    expect(work).not.toContain('aria-label="Documents"')
+    expect(work).not.toContain('data-pack-file=')
+
+    const team = renderTab(data, 'team', b)
+    expect(shown(team, 'team')).toBe(true)
+    expect(shown(team, 'work')).toBe(false)
+    expect(team).not.toContain('aria-label="Documents"')
+
+    const pack = renderTab(data, 'pack', b)
+    expect(pack).toContain('data-pack-file=')
+    expect(pack).toContain('In this file')
+    expect(pack).not.toContain('aria-label="Documents"')
+    expect(shown(pack, 'work')).toBe(false)
+  })
+
+  it('sub-views: the switch names all four in live mode with the open one pressed, and two in static mode', () => {
+    const b = BUNDLES[1]
+    const live = renderTab(liveData(b.feed.id, files(wirePdf())), 'team', b)
+    for (const v of ['docs', 'work', 'team', 'pack']) expect(live).toContain(`data-sub-view="${v}"`)
+    expect(live).toMatch(/data-sub-view="team" aria-pressed="true"/)
+    expect(live).toMatch(/data-sub-view="docs" aria-pressed="false"/)
+    // the made file's pages sit on the Bid pack switch (an amber dot once the pack changed since)
+    expect(live).toMatch(/data-sub-status="(count|changed)" title="12 pages/)
+    // and the documents still without a file on the Documents switch
+    expect(live).toMatch(/data-sub-status="open" title="\d+ documents still need a file"/)
+    const fixed = renderTab(STATIC_DATA, 'work', b)
+    expect(fixed).toContain('data-documents-sub="docs"')
+    expect(fixed).toContain('data-sub-view="pack"')
+    expect(fixed).not.toContain('data-sub-view="work"')
+    expect(fixed).not.toContain('data-sub-view="team"')
+    expect(fixed).not.toContain('data-sub-panel')
+  })
+
+  it('live: a document the file prints a "To be inserted" page for needs its file, with Attach file on its row and in the preview', () => {
+    const b = BUNDLES[0]
+    const draft = buildItems(b, STATIC_DATA.company.repository, undefined).find((i) => i.kind === 'doc' && i.status === 'draft' && !i.generatedBy)
+    if (!draft) throw new Error('the sample tender has no draft row')
+    const count = (html: string) => Number(/(\d+) missing/.exec(html)?.[1])
+    const plain = renderTab(liveData(b.feed.id, files(wirePdf())), 'list', b)
+    const marked = renderTab(liveData(b.feed.id, files(wirePdf({ copy: 'review', toInsert: [{ key: draft.key, title: draft.title, reason: 'Not drafted yet' }] }))), 'list', b)
+    // one more document counts as missing, in the header and on the Documents switch
+    expect(count(marked)).toBe(count(plain) + 1)
+    expect(marked).toContain(`aria-label="Attach a file for ${draft.title.replace(/&/g, '&amp;')} (PDF or image)"`)
+    expect(plain).not.toContain(`aria-label="Attach a file for ${draft.title.replace(/&/g, '&amp;')} (PDF or image)"`)
+    // static mode never reads the file: the row stays a draft
+    expect(count(renderTab(STATIC_DATA, 'list', b))).toBe(count(plain))
+  })
+
+  it('the document list and its preview are the first thing under the header and the strip', () => {
+    const b = BUNDLES[0]
+    const html = renderTab(liveData(b.feed.id, files(wirePdf())), 'list', b)
+    const strip = html.indexOf('data-submit-strip=')
+    const list = html.indexOf('aria-label="Documents"')
+    expect(strip).toBeGreaterThan(-1)
+    expect(list).toBeGreaterThan(strip)
+    expect(html.indexOf('data-preview-header')).toBeGreaterThan(list)
+    // nothing long in between: no Past work, no Team, no expanded checklist
+    const between = html.slice(strip, list)
+    expect(between).not.toContain('data-past-work')
+    expect(between).not.toContain('data-team')
+    expect(between).not.toContain('data-strip-row')
+    // the preview header is short: title, tags, actions; anything longer is closed behind Details
+    expect(html).toContain('data-preview-actions')
+    expect(html).not.toMatch(/data-preview-details="true"(?! hidden)|<div id="[^"]+" data-preview-details/)
   })
 
   it('live, with past work picked: one row for the section, and the rows it stands in for read Generated in the pack', () => {

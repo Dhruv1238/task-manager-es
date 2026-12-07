@@ -54,7 +54,10 @@ function Paper({
       {!cover && (
         <div className="tp-runner">
           {ctx.company.legalName}
-          <span className="tp-runner-right">Bid ref · {ref}</span>
+          {/* a long reference stays on its line (the full one is on the cover page and in the title) */}
+          <span className="tp-runner-right" title={ref}>
+            Bid ref · {ref}
+          </span>
         </div>
       )}
       {watermark && mode !== 'word' && (
@@ -66,10 +69,24 @@ function Paper({
       {children}
       {!cover && (
         <div className="tp-footer">
-          Technical bid · {ref}
-          <span className="tp-footer-right">
-            Page {pageNo} of {total}
-          </span>
+          {mode === 'word' ? (
+            <>
+              Technical bid · {ref}
+              <span className="tp-footer-right">
+                Page {pageNo} of {total}
+              </span>
+            </>
+          ) : (
+            // the page number first, so a long reference is cut short beside it rather than pushed under it
+            <>
+              <span className="tp-footer-right">
+                Page {pageNo} of {total}
+              </span>
+              <span className="tp-footer-left" title={ref}>
+                Technical bid · {ref}
+              </span>
+            </>
+          )}
         </div>
       )}
     </div>

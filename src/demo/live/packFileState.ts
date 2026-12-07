@@ -28,7 +28,8 @@ import { ToastCtx } from '../ui/useToast'
  * uploads and report version (`inputs`, noted for every tender as the data loads, see
  * `useWatchPackInputs`), the jobs the past-work section encloses (`picks`), the people the team
  * section holds (`team`), and the pack order, approvals and this browser's uploads (`order`,
- * `approved`, `uploads`, noted when they are edited). Making a file records the signatures it was
+ * `approved`, `uploads`, noted when they are edited), and the Word copies uploaded for single
+ * documents (`edits`, see live/packEdits.ts). Making a file records the signatures it was
  * made from; the file is behind while any signature differs from them, so undoing an edit makes it
  * current again. A file that already existed when the page opened is taken as made from what the
  * page first showed.
@@ -44,6 +45,8 @@ export interface ManifestRow {
   startPage: number
   endPage: number
   attached: boolean
+  /** An uploaded Word copy stands in for the page HIVE would have written. */
+  edited: boolean
   children: PackManifestChild[]
 }
 
@@ -72,7 +75,14 @@ function readChild(v: unknown): PackManifestChild | null {
   if (!o) return null
   const startPage = int(o.startPage)
   if (!startPage) return null
-  return { title: str(o.title), startPage, endPage: Math.max(startPage, int(o.endPage)) }
+  return {
+    title: str(o.title),
+    startPage,
+    endPage: Math.max(startPage, int(o.endPage)),
+    // only when the service sends them (a file made before Word copies has neither)
+    ...(str(o.key) ? { key: str(o.key) } : null),
+    ...(o.edited === true ? { edited: true } : null),
+  }
 }
 
 function readRow(v: unknown): ManifestRow | null {
@@ -85,6 +95,7 @@ function readRow(v: unknown): ManifestRow | null {
     startPage,
     endPage: Math.max(startPage, int(o.endPage)),
     attached: o.attached === true,
+    edited: o.edited === true,
     children: list(o.children).flatMap((c) => readChild(c) ?? []),
   }
 }
@@ -160,9 +171,13 @@ export const ownNotes = (pdf: PackPdfInfo): string[] => pdf.notes.filter((n) => 
 /** How many things the reasons list: each document to insert, each open point, each other note. */
 export const reasonCount = (pdf: PackPdfInfo): number => pdf.toInsert.length + pdf.openPoints.length + ownNotes(pdf).length
 
-/** What a part of the file is, in plain words: still to insert, an attached file, the past jobs' documents, the team's CVs, or a typed page. */
+/** The words for a part of the pack that prints from the team's own copy (edited in the app, or in Word and uploaded). */
+export const EDITED_LABEL = 'Edited'
+
+/** What a part of the file is, in plain words: still to insert, a Word copy the team uploaded, an attached file, the past jobs' documents, the team's CVs, or a typed page. */
 export function partLabel(key: string, attached: boolean, pdf: PackPdfInfo | null): { label: string; tone: Tone } {
   if (pdf?.toInsert.some((t) => t.key === key)) return { label: 'To be inserted', tone: 'warn' }
+  if (pdf?.manifest.some((r) => r.key === key && r.edited)) return { label: EDITED_LABEL, tone: 'info' }
   if (key === PASTWORK_KEY) return { label: 'Work orders and certificates', tone: 'brandtone' }
   if (key === TEAM_KEY) return { label: 'CVs and certificates', tone: 'brandtone' }
   if (attached) return { label: 'Attached file', tone: 'success' }
@@ -217,6 +232,13 @@ export function pageImageWidth(slotWidth: number, devicePixelRatio = 1): number 
 export const pageImageSrc = (slug: string, n: number, width: number, documentId: string, retry = 0): string =>
   `${packPageUrl(slug, n, width, documentId)}${retry ? `&r=${retry}` : ''}`
 
+/** A page picture that did not load is asked for again by itself this many times before the page offers "Try again". */
+export const PAGE_AUTO_RETRIES = 1
+/** How long to wait before asking again. */
+export const PAGE_RETRY_MS = 1200
+/** What to do when page `n`'s picture failed after `tries` automatic retries: ask again, or show the failure. */
+export const afterPageFailure = (tries: number): 'retry' | 'failed' => (tries < PAGE_AUTO_RETRIES ? 'retry' : 'failed')
+
 /** Scroll smoothly to a nearby page, straight to a distant one. */
 export const jumpBehavior = (from: number, to: number): ScrollBehavior => (Math.abs(to - from) > SMOOTH_PAGES ? 'auto' : 'smooth')
 
@@ -268,9 +290,10 @@ export const picturesUnavailable = (failed: ReadonlySet<number>, loadedOk: numbe
 /**
  * Inputs the screen keeps as signatures: `inputs` (drafts, stored uploads, report version),
  * `picks` (the jobs the past-work section encloses), `team` (the people the team section holds),
- * `order` (the pack order), `approved` (approved drafts), `uploads` (files this browser attached).
+ * `order` (the pack order), `approved` (approved drafts), `uploads` (files this browser attached),
+ * `edits` (the Word copies uploaded for single documents).
  */
-export type PackInput = 'inputs' | 'picks' | 'team' | 'order' | 'approved' | 'uploads'
+export type PackInput = 'inputs' | 'picks' | 'team' | 'order' | 'approved' | 'uploads' | 'edits'
 type Signatures = Readonly<Partial<Record<PackInput, string>>>
 
 export interface PackFileEntry {

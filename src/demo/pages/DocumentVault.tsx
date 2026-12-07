@@ -1,7 +1,8 @@
+import { useState } from 'react'
 import { Building2, Database, FileText, Landmark, ScrollText, ShieldAlert, TriangleAlert } from 'lucide-react'
 import { useData } from '../data/useData'
 import { fmtDate, fmtInr, fmtLakhs } from '../lib/format'
-import { Pill, Row, Section, StatTile, TableWrap } from '../ui/primitives'
+import { Clamp, EmptyState, Pill, Row, Section, StatTile, TableWrap } from '../ui/primitives'
 import { TD, TH, type Tone } from '../ui/tones'
 import { SectionNav, SectionProvider } from '../ui/sections'
 
@@ -12,7 +13,49 @@ const TYPE_TONE: Record<string, Tone> = {
   declaration: 'accent',
   hr: 'cool',
 }
-const PRIORITY_TONE: Record<'P0' | 'P1' | 'P2', Tone> = { P0: 'danger', P1: 'warn', P2: 'neutral' }
+const TYPE_LABEL: Record<string, string> = {
+  statutory: 'Statutory',
+  financial: 'Financial',
+  experience: 'Experience',
+  declaration: 'Declaration',
+  hr: 'HR',
+}
+type Priority = 'P0' | 'P1' | 'P2'
+const PRIORITIES: Priority[] = ['P0', 'P1', 'P2']
+const PRIORITY_TONE: Record<Priority, Tone> = { P0: 'danger', P1: 'warn', P2: 'neutral' }
+const PRIORITY_LABEL: Record<Priority, string> = { P0: 'Must have', P1: 'Important', P2: 'Good to have' }
+
+/** "most" → "Most tenders", "almost every tender" → "Almost every tender". */
+function frequencyLabel(raw: string): string {
+  const t = raw.trim()
+  if (!t) return ''
+  const full = /tender/i.test(t) ? t : `${t} tenders`
+  return full[0].toUpperCase() + full.slice(1)
+}
+
+const ACRONYMS: Record<string, string> = { ca: 'CA', fy: 'FY', msme: 'MSME', gst: 'GST', hr: 'HR' }
+/** "financialsByFY" → "Financials by FY": profile field keys read as plain labels. */
+function fieldLabel(key: string): string {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[\s_]+/)
+    .filter(Boolean)
+    .map((w) => ACRONYMS[w.toLowerCase()] ?? w.toLowerCase())
+  if (!words.length) return key
+  return [words[0][0].toUpperCase() + words[0].slice(1), ...words.slice(1)].join(' ')
+}
+
+/** "estic (Stage 1 Sl. 6(b); Annexure 4)" → the tender's short name and where in it the document is asked for. */
+function askedBy(raw: string): { tender: string; where: string } {
+  const m = /^([a-z][a-z0-9-]{1,14})\s*\(([\s\S]*)\)\s*$/.exec(raw.trim())
+  return m ? { tender: m[1].toUpperCase(), where: m[2] } : { tender: '', where: raw }
+}
+
+const SUBHEAD = 'text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle'
+/** First cell of a table row: same box as TD, but in the full text colour so the row's name leads. */
+const TD_LEAD = 'px-3 py-2.5 align-top text-sm font-medium text-fg'
+const CHIP =
+  'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring'
 
 export default function DocumentVault() {
   const { bundles, company, experience, gaps } = useData()
@@ -24,30 +67,29 @@ export default function DocumentVault() {
   })
   const latest = [...company.financials].sort((a, b) => b.fy.localeCompare(a.fy))[0]
   const p0 = gaps.missingCompanyDocuments.filter((d) => d.priority === 'P0')
+  const [priority, setPriority] = useState<Priority | 'all'>('all')
+  const scanned = company.repository.filter((r) => !r.extractable).length
+  const missing = gaps.missingCompanyDocuments.filter((d) => priority === 'all' || d.priority === priority)
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-brand">Document Vault</div>
-          <h1 className="mt-1 text-3xl font-semibold tracking-tight text-fg">{company.legalName}</h1>
-          <p className="mt-1.5 max-w-3xl text-sm text-fg-muted">
-            One canonical company profile. Kieth attaches from here, checks validity dates, and tells you what a
-            tender needs that the vault does not yet hold.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          <Pill tone="neutral">CIN {company.cin}</Pill>
-          <Pill tone="neutral">PAN {company.pan}</Pill>
-          <Pill tone="neutral">GSTIN {company.gstin}</Pill>
-        </div>
+      <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-brand">Document Vault</div>
+      <h1 className="mt-1 break-words text-3xl font-semibold tracking-tight text-fg">{company.legalName}</h1>
+      <p className="mt-1.5 max-w-3xl text-sm text-fg-muted">
+        One company profile for every bid. Kieth attaches documents from here, checks their validity dates, and
+        tells you what a tender needs that the vault does not hold yet.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        <Pill tone="neutral">CIN {company.cin}</Pill>
+        <Pill tone="neutral">PAN {company.pan}</Pill>
+        <Pill tone="neutral">GSTIN {company.gstin}</Pill>
       </div>
 
-      <div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatTile label="Documents on file" value={company.repository.length} hint={`${company.repository.filter((r) => !r.extractable).length} scanned, image-only`} icon={<Database size={16} />} tone="brandtone" />
+      <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatTile label="Documents on file" value={company.repository.length} hint={scanned ? `${scanned} scanned ${scanned === 1 ? 'image' : 'images'}, text not readable` : 'all with readable text'} icon={<Database size={16} />} tone="brandtone" />
         <StatTile label={`Revenue FY ${latest?.fy ?? ''}`} value={fmtLakhs(latest?.revenueFromOperationsLakhs)} hint={`PAT ${fmtLakhs(latest?.profitAfterTaxLakhs)} · net worth ${fmtLakhs(latest?.netWorthLakhs)}`} icon={<Landmark size={16} />} tone="mint" />
         <StatTile label="Work orders on record" value={experience.overall.count} hint={`${experience.overall.distinctClients} clients · ${experience.overall.fyRange}`} icon={<ScrollText size={16} />} tone="info" />
-        <StatTile label="Must-have gaps" value={p0.length} hint="documents most tenders demand that the vault lacks" icon={<ShieldAlert size={16} />} tone={p0.length ? 'danger' : 'success'} />
+        <StatTile label="Must-have gaps" value={p0.length} hint="needed by most tenders, not on file" icon={<ShieldAlert size={16} />} tone={p0.length ? 'danger' : 'success'} />
       </div>
 
       <SectionProvider>
@@ -58,13 +100,13 @@ export default function DocumentVault() {
         <Section id="company" eyebrow="Identity" title="Company profile" navLabel="Profile" defaultOpen description={`${company.constitution} · incorporated ${fmtDate(company.incorporationDate)} · ${company.yearsInOperation} in operation`}>
           <div className="grid gap-3 md:grid-cols-3">
             <div className="rounded-xl border border-line-subtle bg-fill-1 p-4 md:col-span-1">
-              <div className="flex items-center gap-2 text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
+              <div className={`flex items-center gap-2 ${SUBHEAD}`}>
                 <Building2 size={12} />
                 Offices
               </div>
               <div className="mt-2 text-sm text-fg">{company.corporateOffice}</div>
               <div className="mt-1 text-xs text-fg-subtle">Registered: {company.registeredOffice}</div>
-              <div className="mt-3 text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">Directors</div>
+              <div className={`mt-3 ${SUBHEAD}`}>Directors</div>
               <ul className="mt-1 space-y-0.5 text-sm text-fg-muted">
                 {company.directors.map((d) => (
                   <li key={d.name}>
@@ -74,17 +116,17 @@ export default function DocumentVault() {
               </ul>
             </div>
             <div className="rounded-xl border border-line-subtle bg-fill-1 p-4 md:col-span-2">
-              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">Capabilities the company certifies</div>
+              <div className={SUBHEAD}>Capabilities the company certifies</div>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {company.capabilities.map((c) => (
-                  <Pill key={c} tone="brandtone" size="xs">
+                  <Pill key={c} tone="brandtone" size="xs" title={c}>
                     {c}
                   </Pill>
                 ))}
               </div>
-              <div className="mt-3 text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">Manpower</div>
+              <div className={`mt-3 ${SUBHEAD}`}>Manpower</div>
               <div className="mt-1 text-2xl font-semibold tracking-tight text-fg">{company.manpower.inHouseProfessionals}</div>
-              <ul className="mt-1 list-inside list-disc text-xs text-fg-subtle">
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-fg-subtle">
                 {company.manpower.claims.slice(0, 3).map((c) => (
                   <li key={c}>{c}</li>
                 ))}
@@ -93,43 +135,48 @@ export default function DocumentVault() {
           </div>
         </Section>
 
-        <Section id="repo-docs" eyebrow="Repository" title="Documents on file" navLabel="Documents" summary={<Pill tone="neutral">{company.repository.length} on file</Pill>} description="Statutory, financial, HR and experience documents on file, with how many live tenders use each.">
+        <Section id="repo-docs" eyebrow="Company documents" title="Documents on file" navLabel="Documents" summary={<Pill tone="neutral">{company.repository.length} on file</Pill>} description="Statutory, financial, HR and experience documents on file, with how many live tenders use each.">
+          {company.repository.length === 0 && (
+            <EmptyState icon={<FileText size={20} />} title="No documents on file yet" body="Company documents will be listed here once they are added to the vault." />
+          )}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {company.repository.map((r) => {
               const used = usage.get(r.id) ?? 0
               return (
                 <div key={r.id} className="flex flex-col rounded-xl border border-line-subtle bg-fill-1 p-4">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2 text-sm font-medium text-fg">
-                      <FileText size={14} className="mt-0.5 shrink-0 text-brand" />
-                      <span className="leading-snug">{r.name}</span>
+                    <div className="flex min-w-0 items-start gap-2 text-sm font-medium text-fg">
+                      <FileText size={14} className="mt-0.5 shrink-0 text-brand" aria-hidden />
+                      <span className="min-w-0 break-words leading-snug">{r.name}</span>
                     </div>
-                    <Pill tone={TYPE_TONE[r.type] ?? 'neutral'} size="xs">
-                      {r.type}
+                    <Pill tone={TYPE_TONE[r.type] ?? 'neutral'} size="xs" className="mt-0.5 shrink-0">
+                      {TYPE_LABEL[r.type] ?? r.type}
                     </Pill>
                   </div>
                   <div className="mt-2 truncate rounded-lg bg-surface px-2 py-1.5 font-mono text-[11px] text-fg-subtle" title={r.file}>
                     {r.file}
                   </div>
-                  <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+                  <dl className="mt-2.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
                     <dt className="text-fg-subtle">Issued</dt>
-                    <dd className="text-fg-muted">{r.issuedOn || '—'}</dd>
+                    <dd className="text-fg-muted">{fmtDate(r.issuedOn)}</dd>
                     <dt className="text-fg-subtle">Valid till</dt>
-                    <dd className="text-fg-muted">{r.validTill || '—'}</dd>
+                    <dd className="text-fg-muted">{fmtDate(r.validTill)}</dd>
                     <dt className="text-fg-subtle">Pages</dt>
                     <dd className="text-fg-muted">{r.pages}</dd>
                   </dl>
                   {r.notes && <div className="mt-2 line-clamp-5 text-xs leading-snug text-fg-subtle" title={r.notes}>{r.notes}</div>}
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line-subtle pt-2.5">
-                    {!r.extractable && (
-                      <Pill tone="orange" size="xs">
-                        <TriangleAlert size={10} />
-                        image-only scan
+                  <div className="mt-auto pt-3">
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-line-subtle pt-2.5">
+                      <Pill tone={used ? 'success' : 'neutral'} size="xs">
+                        {used ? `Used in ${used} tender${used > 1 ? 's' : ''}` : 'Not used yet'}
                       </Pill>
-                    )}
-                    <Pill tone={used ? 'success' : 'neutral'} size="xs">
-                      {used ? `used in ${used} tender${used > 1 ? 's' : ''}` : 'not yet used'}
-                    </Pill>
+                      {!r.extractable && (
+                        <Pill tone="orange" size="xs" title="Scanned image: the text in this file cannot be read or searched">
+                          <TriangleAlert size={10} />
+                          Scanned image
+                        </Pill>
+                      )}
+                    </div>
                   </div>
                 </div>
               )
@@ -137,30 +184,30 @@ export default function DocumentVault() {
           </div>
         </Section>
 
-        <Section id="financials" eyebrow="Financials" title="Audited statements" navLabel="Financials" summary={<Pill tone="mint">{company.financials.length} FYs</Pill>} description={company.turnoverCertificate.note}>
+        <Section id="financials" eyebrow="Financials" title="Audited statements" navLabel="Financials" summary={<Pill tone="mint">{company.financials.length} {company.financials.length === 1 ? 'year' : 'years'}</Pill>} description={company.turnoverCertificate.note}>
           <TableWrap>
             <thead className="bg-fill-1">
               <tr>
                 <th className={TH}>FY</th>
                 <th className={TH}>Revenue from operations</th>
                 <th className={TH}>Total income</th>
-                <th className={TH}>PBT</th>
-                <th className={TH}>PAT</th>
+                <th className={TH} title="Profit before tax">PBT</th>
+                <th className={TH} title="Profit after tax">PAT</th>
                 <th className={TH}>Net worth</th>
-                <th className={TH}>Confidence</th>
+                <th className={TH} title="How reliably the figure could be read from the audited statements">Confidence</th>
               </tr>
             </thead>
             <tbody>
               {[...company.financials].sort((a, b) => b.fy.localeCompare(a.fy)).map((f) => (
                 <Row key={f.fy}>
-                  <td className={`${TD} font-medium text-fg`}>{f.fy}</td>
+                  <td className={`${TD_LEAD} whitespace-nowrap`}>{f.fy}</td>
                   <td className={`${TD} font-mono text-xs`}>{fmtLakhs(f.revenueFromOperationsLakhs)}</td>
                   <td className={`${TD} font-mono text-xs`}>{fmtLakhs(f.totalIncomeLakhs)}</td>
                   <td className={`${TD} font-mono text-xs`}>{fmtLakhs(f.profitBeforeTaxLakhs)}</td>
                   <td className={`${TD} font-mono text-xs`}>{fmtLakhs(f.profitAfterTaxLakhs)}</td>
                   <td className={`${TD} font-mono text-xs`}>{fmtLakhs(f.netWorthLakhs)}</td>
                   <td className={TD}>
-                    <Pill tone={f.confidence === 'high' ? 'success' : f.confidence === 'medium' ? 'warn' : 'danger'} size="xs" dot>
+                    <Pill tone={f.confidence === 'high' ? 'success' : f.confidence === 'medium' ? 'warn' : 'danger'} size="xs" dot className="capitalize">
                       {f.confidence}
                     </Pill>
                   </td>
@@ -168,8 +215,11 @@ export default function DocumentVault() {
               ))}
             </tbody>
           </TableWrap>
-          <div className="mt-2 text-xs text-fg-subtle">
-            Average turnover ({company.averageTurnoverLakhs.years.join(', ')}): {fmtLakhs(company.averageTurnoverLakhs.value)} · {company.averageTurnoverLakhs.note}
+          <div className="mt-2.5 text-xs text-fg-subtle">
+            <span className="font-medium text-fg">
+              Average turnover ({company.averageTurnoverLakhs.years.join(', ')}): {fmtLakhs(company.averageTurnoverLakhs.value)}
+            </span>{' '}
+            · {company.averageTurnoverLakhs.note}
           </div>
         </Section>
 
@@ -180,7 +230,7 @@ export default function DocumentVault() {
                 <div className="text-sm font-semibold text-fg">{c.category}</div>
                 <div className="mt-2 text-2xl font-semibold tracking-tight text-fg">{c.aggregates.count}</div>
                 <div className="text-xs text-fg-subtle">work orders · {fmtInr(c.aggregates.totalInr)}</div>
-                <div className="mt-2 text-xs text-fg-muted">
+                <div className="mt-2 break-words text-xs text-fg-muted">
                   Largest: {fmtInr(c.aggregates.largestInr)} <span className="text-fg-subtle">· {c.aggregates.largestClient}</span>
                 </div>
                 <Pill tone={c.aggregates.withCompletionCertificate ? 'success' : 'warn'} size="xs" className="mt-2">
@@ -190,11 +240,11 @@ export default function DocumentVault() {
             ))}
           </div>
           <div className="mt-4">
-            <div className="mb-2 text-xs font-semibold text-fg">Top clients</div>
+            <div className="mb-2 text-xs font-semibold text-fg">Top clients by order value</div>
             <div className="flex flex-wrap gap-1.5">
               {experience.overall.topClients.slice(0, 10).map((c) => (
-                <Pill key={c.client} tone="neutral" size="xs">
-                  {c.client} · {c.orders}
+                <Pill key={c.client} tone="neutral" size="xs" title={`${c.client}: ${fmtInr(c.totalInr)} across ${c.orders} work order${c.orders === 1 ? '' : 's'}`}>
+                  {c.client} · {fmtInr(c.totalInr)} · {c.orders} {c.orders === 1 ? 'order' : 'orders'}
                 </Pill>
               ))}
             </div>
@@ -214,69 +264,123 @@ export default function DocumentVault() {
           }
           description={gaps.verdictSentence}
         >
-          <div className="grid gap-4 lg:grid-cols-3">
-            <div className="lg:col-span-2">
-              <div className="mb-2 text-xs font-semibold text-fg">Missing company documents</div>
-              <TableWrap>
-                <thead className="bg-fill-1">
-                  <tr>
-                    <th className={TH}>Document</th>
-                    <th className={TH}>Priority</th>
-                    <th className={TH}>Why it is needed</th>
-                    <th className={TH}>Asked for by</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {gaps.missingCompanyDocuments.map((d) => (
-                    <Row key={d.document}>
-                      <td className={`${TD} font-medium text-fg`}>{d.document}</td>
-                      <td className={TD}>
-                        <Pill tone={PRIORITY_TONE[d.priority]} size="xs" dot>
-                          {d.priority} · {d.typicalFrequency}
-                        </Pill>
-                      </td>
-                      <td className={`${TD} max-w-[320px] text-xs`}>{d.whyNeeded}</td>
-                      <td className={`${TD} text-xs`}>{d.whichTendersAskForIt.join(', ')}</td>
-                    </Row>
-                  ))}
-                </tbody>
-              </TableWrap>
+          <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="text-xs font-semibold text-fg">Missing company documents</div>
+            {gaps.missingCompanyDocuments.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Show missing documents by priority">
+                {(['all', ...PRIORITIES] as const).map((p) => {
+                  const n = p === 'all' ? gaps.missingCompanyDocuments.length : gaps.missingCompanyDocuments.filter((d) => d.priority === p).length
+                  const on = priority === p
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setPriority(p)}
+                      aria-pressed={on}
+                      className={`${CHIP} ${on ? 'border-brand-edge bg-brand-soft text-fg' : 'border-line bg-fill-1 text-fg-muted hover:border-brand-edge hover:text-fg'}`}
+                    >
+                      {p === 'all' ? 'All' : PRIORITY_LABEL[p]}
+                      <span className="font-mono text-[10.5px] text-fg-subtle">{n}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+          {gaps.missingCompanyDocuments.length === 0 ? (
+            <EmptyState title="No missing documents" body="The vault holds everything the current tenders ask for." />
+          ) : missing.length === 0 ? (
+            <EmptyState title="Nothing at this priority" body="Choose All to see every missing document." />
+          ) : (
+            <TableWrap>
+              <thead className="bg-fill-1">
+                <tr>
+                  <th className={`${TH} w-[25%]`}>Document</th>
+                  <th className={`${TH} w-[150px]`}>Priority</th>
+                  <th className={`${TH} w-[35%]`}>Why it is needed</th>
+                  <th className={TH}>Asked for by</th>
+                </tr>
+              </thead>
+              <tbody>
+                {missing.map((d) => (
+                  <Row key={d.document}>
+                    <td className={TD_LEAD}>{d.document}</td>
+                    <td className={TD}>
+                      <Pill tone={PRIORITY_TONE[d.priority]} size="xs" dot className="whitespace-nowrap">
+                        {PRIORITY_LABEL[d.priority] ?? d.priority}
+                      </Pill>
+                      <div className="mt-1 text-[11px] leading-snug text-fg-subtle">{frequencyLabel(d.typicalFrequency)}</div>
+                    </td>
+                    <td className={`${TD} text-xs leading-relaxed`}>
+                      <Clamp text={d.whyNeeded} lines={3} />
+                    </td>
+                    <td className={`${TD} text-xs`}>
+                      <ul className="space-y-1">
+                        {d.whichTendersAskForIt.map((raw) => {
+                          const a = askedBy(raw)
+                          return (
+                            <li key={raw} className="break-words leading-snug">
+                              {a.tender && <span className="font-semibold text-fg">{a.tender} </span>}
+                              <span className="text-fg-subtle">{a.where}</span>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    </td>
+                  </Row>
+                ))}
+              </tbody>
+            </TableWrap>
+          )}
+          <div className="mt-4 space-y-3">
+            <div className="rounded-xl border border-line-subtle bg-fill-1 p-4">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="text-xs font-semibold text-fg">Problems in the documents on file</div>
+                <span className="font-mono text-[11px] text-fg-subtle">{gaps.dataQualityIssues.length}</span>
+              </div>
+              {gaps.dataQualityIssues.length === 0 && <div className="mt-2 text-xs text-fg-subtle">None found.</div>}
+              <ul className="mt-2 gap-x-8 text-xs text-fg-muted lg:columns-2">
+                {gaps.dataQualityIssues.map((i) => (
+                  <li key={i.issue} className="break-inside-avoid pb-2.5">
+                    <span className="text-fg">{i.issue}</span>
+                    <span className="mt-0.5 block text-fg-subtle">
+                      <span className="font-medium text-fg-muted">Fix: </span>
+                      {i.fix}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </div>
-            <div className="space-y-4">
-              <div className="rounded-xl border border-line-subtle bg-fill-1 p-4">
-                <div className="text-xs font-semibold text-fg">Data-quality issues</div>
-                <ul className="mt-2 space-y-2 text-xs text-fg-muted">
-                  {gaps.dataQualityIssues.map((i) => (
-                    <li key={i.issue}>
-                      <span className="text-fg">{i.issue}</span>
-                      <span className="block text-fg-subtle">{i.fix}</span>
-                    </li>
-                  ))}
-                </ul>
+            <div className="rounded-xl border border-line-subtle bg-fill-1 p-4">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="text-xs font-semibold text-fg">Information not in any document</div>
+                <span className="font-mono text-[11px] text-fg-subtle">{gaps.informationNotInAnyDocument.length}</span>
               </div>
-              <div className="rounded-xl border border-line-subtle bg-fill-1 p-4">
-                <div className="text-xs font-semibold text-fg">Not in any document</div>
-                <ul className="mt-2 space-y-2 text-xs text-fg-muted">
-                  {gaps.informationNotInAnyDocument.map((i) => (
-                    <li key={i.item}>
-                      <span className="text-fg">{i.item}</span>
-                      <span className="block text-fg-subtle">{i.whereItComesFrom}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              {gaps.informationNotInAnyDocument.length === 0 && <div className="mt-2 text-xs text-fg-subtle">None found.</div>}
+              <ul className="mt-2 gap-x-8 text-xs text-fg-muted lg:columns-2">
+                {gaps.informationNotInAnyDocument.map((i) => (
+                  <li key={i.item} className="break-inside-avoid pb-2.5">
+                    <span className="text-fg">{i.item}</span>
+                    <span className="mt-0.5 block text-fg-subtle">
+                      <span className="font-medium text-fg-muted">Get it from: </span>
+                      {i.whereItComesFrom}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </div>
           </div>
-          <div className="mt-4 rounded-xl border border-line-subtle bg-fill-1 p-4">
-            <div className="text-xs font-semibold text-fg">Structured profile fields the system should keep (with validity dates)</div>
+          <div className="mt-3 rounded-xl border border-line-subtle bg-fill-1 p-4">
+            <div className="text-xs font-semibold text-fg">Details the company profile should hold, each with a validity date</div>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {gaps.structuredProfileNeeded.map((f) => (
-                <Pill key={f.field} tone="accent" size="xs" title={`${f.example} — ${f.why}`}>
-                  {f.field}
+                <Pill key={f.field} tone="accent" size="xs" title={`${f.why} Example: ${f.example}`}>
+                  {fieldLabel(f.field)}
                 </Pill>
               ))}
             </div>
-            <ul className="mt-3 list-inside list-disc text-xs text-fg-subtle">
+            <div className="mt-4 text-xs font-semibold text-fg">How the vault should be kept</div>
+            <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-xs text-fg-subtle">
               {gaps.recommendedRepositoryModel.map((r) => (
                 <li key={r}>{r}</li>
               ))}

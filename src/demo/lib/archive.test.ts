@@ -27,6 +27,7 @@ import {
   parseArchiveParams,
   passagePreview,
   queryTerms,
+  resultCountLabel,
   safeHref,
   searchKindLabel,
   tidyPassage,
@@ -173,8 +174,16 @@ describe('labels', () => {
     expect(withheldLabel(1)).toBe('1 passage withheld (pay details)')
     expect(withheldLabel(3)).toBe('3 passages withheld (pay details)')
     expect(moreSourcesLabel(0)).toBeNull()
-    expect(moreSourcesLabel(1)).toBe('+1 more place')
-    expect(moreSourcesLabel(4)).toBe('+4 more places')
+    expect(moreSourcesLabel(1)).toBe('Also in 1 other place, not listed here')
+    expect(moreSourcesLabel(4)).toBe('Also in 4 other places, not listed here')
+  })
+  it('counts the results, and says "top" only when the page came back full', () => {
+    expect(resultCountLabel(0, 20)).toBe('No passages')
+    expect(resultCountLabel(1, 20)).toBe('1 passage')
+    expect(resultCountLabel(7, 20)).toBe('7 passages')
+    expect(resultCountLabel(20, 20)).toBe('Top 20 passages')
+    expect(resultCountLabel(50, 50)).toBe('Top 50 passages')
+    expect(resultCountLabel(1, 1)).toBe('1 passage')
   })
   it('says which search found a passage', () => {
     expect(matchedBy({ lexicalRank: 1, vectorRank: 4 })).toBe('Matched by words and meaning')
@@ -245,6 +254,27 @@ describe('groupSources', () => {
     expect(groups[0].sources).toHaveLength(2)
   })
 
+  it('lists a file once per page however many times the passage occurs there', () => {
+    const [g] = groupSources([
+      source({ passageId: 'p1' }),
+      source({ passageId: 'p2' }),
+      source({ passageId: 'p3', startPage: 4, endPage: 4 }),
+      source({ passageId: 'p4' }),
+    ])
+    expect(g.sources.map((s) => s.passageId)).toEqual(['p1', 'p3'])
+  })
+
+  it('keeps a same-named file with different contents, and rows that have no content hash', () => {
+    const [g] = groupSources([
+      source({ passageId: 'p1' }),
+      source({ passageId: 'p2', sha256: 'b'.repeat(64) }),
+      source({ passageId: 'p3', sha256: '', url: null }),
+      source({ passageId: 'p4', sha256: '', url: null }),
+      source({ passageId: 'p4', sha256: '', url: null }),
+    ])
+    expect(g.sources.map((s) => s.passageId)).toEqual(['p1', 'p2', 'p3', 'p4'])
+  })
+
   it('falls back to the service label for an unknown document type', () => {
     const [g] = groupSources([source({ role: 'brochure', roleLabel: 'Brochure', month: null, tenderFolder: null })])
     expect(g.title).toBe('Brochure')
@@ -252,13 +282,14 @@ describe('groupSources', () => {
 })
 
 describe('limitGroups', () => {
+  // One file per row: rows for the same file on the same page would be folded into one.
   const groups = groupSources([
-    source({ passageId: 'a' }),
-    source({ passageId: 'b' }),
-    source({ passageId: 'c', month: 'May 2026', tenderFolder: 'T2' }),
-    source({ passageId: 'd', month: 'May 2026', tenderFolder: 'T2' }),
-    source({ passageId: 'e', month: 'May 2026', tenderFolder: 'T3' }),
-    source({ passageId: 'f', month: 'May 2026', tenderFolder: 'T3' }),
+    source({ passageId: 'a', fileName: 'a.pdf' }),
+    source({ passageId: 'b', fileName: 'b.pdf' }),
+    source({ passageId: 'c', fileName: 'c.pdf', month: 'May 2026', tenderFolder: 'T2' }),
+    source({ passageId: 'd', fileName: 'd.pdf', month: 'May 2026', tenderFolder: 'T2' }),
+    source({ passageId: 'e', fileName: 'e.pdf', month: 'May 2026', tenderFolder: 'T3' }),
+    source({ passageId: 'f', fileName: 'f.pdf', month: 'May 2026', tenderFolder: 'T3' }),
   ])
 
   it('cuts across groups and counts what it hid', () => {

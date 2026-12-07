@@ -19,7 +19,17 @@ function pageSpan(e: Pick<PackManifestEntry, 'startPage' | 'endPage'>): string {
  * this session from the pack as it stands); the line under them shows the
  * latest files and what the PDF holds, in plain words.
  */
-export function PackDownloads({ slug, contentsOpen = false }: { slug: string; /** The contents list starts open (tests). */ contentsOpen?: boolean }) {
+export function PackDownloads({
+  slug,
+  contentsOpen = false,
+  quiet = false,
+}: {
+  slug: string
+  /** The contents list starts open (tests). */
+  contentsOpen?: boolean
+  /** Another button beside these is the step to take now: neither download is drawn as the main action. */
+  quiet?: boolean
+}) {
   const { busy, download } = usePackDownload(slug)
   const { clockFrozen } = useData()
   // the bid pack view's "Update the file" makes the same files: one at a time
@@ -40,18 +50,18 @@ export function PackDownloads({ slug, contentsOpen = false }: { slug: string; /*
           <Button
             key={fmt}
             size="sm"
-            variant={fmt === 'pdf' ? 'primary' : 'secondary'}
+            variant={fmt === 'pdf' && !quiet ? 'primary' : 'secondary'}
             disabled={busy !== null || making}
             aria-busy={busy === fmt}
             onClick={() => void download(fmt)}
             title={
               fmt === 'pdf'
-                ? 'Kieth renders the print-ready pack on the server, with the attached files embedded'
-                : 'An editable Word copy of the pack, rendered on the server'
+                ? 'The whole bid pack as one print-ready PDF, with the attached files inside'
+                : 'The whole bid pack as one Word file you can edit'
             }
           >
             {busy === fmt ? <LoaderCircle size={13} className="animate-spin" /> : fmt === 'pdf' ? <FileDown size={13} /> : <FileText size={13} />}
-            {busy === fmt ? 'Generating…' : BUTTON_LABEL[fmt]}
+            {busy === fmt ? 'Making the file…' : BUTTON_LABEL[fmt]}
           </Button>
         ))}
       </div>
@@ -125,7 +135,7 @@ export function PackDownloads({ slug, contentsOpen = false }: { slug: string; /*
             )}
           </>
         ) : (
-          <span>Kieth renders the pack on the HIVE service: a print-ready PDF with the attached files embedded, and an editable Word copy.</span>
+          <span>No bid pack file yet. Download PDF makes it.</span>
         )}
       </div>
     </>

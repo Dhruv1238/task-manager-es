@@ -9,21 +9,39 @@ import { useDemoStore, type TenderStatus } from '../state/store'
 import { Countdown, Pill, SourceBadge, StatTile, VerdictBadge } from '../ui/primitives'
 import { DOT, type Tone } from '../ui/tones'
 import { DEMO_BASE } from '../routes'
+import { refLabel } from '../lib/format'
 
-const COLUMNS: { id: string; label: string; statuses: TenderStatus[]; tone: Tone }[] = [
-  { id: 'new', label: 'New', statuses: ['new', 'analyzing'], tone: 'info' },
-  { id: 'ready', label: 'Report ready', statuses: ['ready'], tone: 'brandtone' },
-  { id: 'tasks', label: 'Tasks live', statuses: ['tasks_created'], tone: 'mint' },
-  { id: 'submitted', label: 'Submitted', statuses: ['submitted'], tone: 'accent' },
-  { id: 'outcome', label: 'Outcome', statuses: ['won', 'lost', 'dropped'], tone: 'success' },
+const COLUMNS: { id: string; label: string; statuses: TenderStatus[]; tone: Tone; empty: string }[] = [
+  { id: 'new', label: 'New', statuses: ['new', 'analyzing'], tone: 'info', empty: 'No new tenders. Fresh listings and uploads land here.' },
+  { id: 'ready', label: 'Report ready', statuses: ['ready'], tone: 'brandtone', empty: 'No reports yet. A tender moves here once Kieth has read it.' },
+  { id: 'tasks', label: 'Tasks live', statuses: ['tasks_created'], tone: 'mint', empty: 'Nothing in progress. A tender moves here when its tasks are created.' },
+  { id: 'submitted', label: 'Submitted', statuses: ['submitted'], tone: 'accent', empty: 'No bids submitted yet.' },
+  { id: 'outcome', label: 'Outcome', statuses: ['won', 'lost', 'dropped'], tone: 'success', empty: 'No results yet. Won, lost and dropped bids are recorded here.' },
 ]
+
+const CARD =
+  'block rounded-xl border border-line-subtle bg-fill-1 p-3 transition hover:border-line-strong hover:bg-fill-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring'
+
+/**
+ * The tender's reference number. Some tenders carry a sentence here instead of a number, so it is
+ * held to two lines (full text on hover); a blank or dash-only reference is not shown at all.
+ */
+function Reference({ value }: { value?: string | null }) {
+  const text = refLabel(value)
+  if (!text) return null
+  return (
+    <div className="mt-1 truncate font-mono text-[11px] leading-snug text-fg-subtle" title={(value ?? '').trim()}>
+      {text}
+    </div>
+  )
+}
 
 /** Live mode: the chip for a tender the service is running, failed on, or has not run yet. */
 function liveStatus(summary: TenderSummary | undefined): { label: string; tone: Tone } | null {
   if (!summary || summary.kind !== 'tender') return null
   if (summary.status === 'running' || isRunActive(summary.latestRun)) return { label: 'Kieth is reading', tone: 'brandtone' }
-  if (summary.status === 'failed') return { label: 'Run failed', tone: 'danger' }
-  if (summary.status === 'ingested') return { label: 'Not analysed', tone: 'info' }
+  if (summary.status === 'failed') return { label: 'Analysis failed', tone: 'danger' }
+  if (summary.status === 'ingested') return { label: 'Not analyzed yet', tone: 'info' }
   return null
 }
 
@@ -33,20 +51,23 @@ function PendingCard({ feed, chip, error }: { feed: FeedItem; chip: { label: str
     <motion.div layout layoutId={`pipe-${feed.id}`}>
       <Link
         to={`${DEMO_BASE}/tenders/${feed.id}`}
-        className="relative block overflow-hidden rounded-xl border border-line-subtle bg-fill-1 p-3 transition hover:border-line-strong hover:bg-fill-2"
+        className={`relative overflow-hidden ${CARD}`}
       >
         {chip.tone === 'brandtone' && <div className="ti-scanline" />}
         <SourceBadge source={feed.source} />
-        <div className="mt-2 line-clamp-3 text-sm font-medium leading-snug text-fg">{feed.title}</div>
-        <div className="mt-1 font-mono text-[11px] text-fg-subtle">{feed.referenceNo}</div>
+        <div className="mt-2 line-clamp-3 break-words text-sm font-medium leading-snug text-fg" title={feed.title}>
+          {feed.title}
+        </div>
+        <Reference value={feed.referenceNo} />
         <div className="mt-2 flex flex-wrap gap-1.5">
           <Pill tone={chip.tone} dot>
             {chip.label}
           </Pill>
         </div>
-        {error && (
-          <div className="mt-2 line-clamp-2 font-mono text-[10.5px] text-tone-danger-fg" title={error}>
-            {error}
+        {(chip.tone === 'danger' || error) && (
+          <div className="mt-2 text-[11px] leading-snug text-fg-subtle" title={error ?? undefined}>
+            {chip.tone === 'danger' ? 'Kieth could not finish the analysis.' : 'The last analysis did not finish.'} Open the
+            tender to see what failed.
           </div>
         )}
       </Link>
@@ -97,14 +118,20 @@ export default function PipelineBoard() {
           const items = bundles.filter((b) => col.statuses.includes(store.tender(b.feed.id).status))
           const showEnquiry = col.id === 'new' && enquiry
           const extra = col.id === 'new' ? pending : []
+          const count = items.length + extra.length + (showEnquiry ? 1 : 0)
           return (
-            <div key={col.id} className="flex min-h-[260px] flex-col rounded-2xl border border-line bg-card p-3">
+            <div key={col.id} className="flex flex-col rounded-2xl border border-line bg-card p-3 xl:min-h-[260px]">
               <div className="flex items-center justify-between px-1">
-                <span className="flex items-center gap-2 text-xs font-semibold text-fg">
-                  <span className={`h-2 w-2 rounded-full ${DOT[col.tone]}`} />
+                <h2 className="flex items-center gap-2 text-xs font-semibold text-fg">
+                  <span className={`h-2 w-2 rounded-full ${DOT[col.tone]}`} aria-hidden />
                   {col.label}
+                </h2>
+                <span
+                  className="min-w-5 rounded-full bg-fill-2 px-1.5 py-px text-center font-mono text-[11px] text-fg-subtle"
+                  aria-label={`${count} in ${col.label}`}
+                >
+                  {count}
                 </span>
-                <span className="font-mono text-[11px] text-fg-faint">{items.length + extra.length + (showEnquiry ? 1 : 0)}</span>
               </div>
               <div className="mt-3 space-y-2">
                 {items.map((b) => {
@@ -115,11 +142,13 @@ export default function PipelineBoard() {
                     <motion.div key={b.feed.id} layout layoutId={`pipe-${b.feed.id}`}>
                       <Link
                         to={`${DEMO_BASE}/tenders/${b.feed.id}${analyzed ? '' : '?run=1'}`}
-                        className="block rounded-xl border border-line-subtle bg-fill-1 p-3 transition hover:border-line-strong hover:bg-fill-2"
+                        className={CARD}
                       >
                         <SourceBadge source={b.feed.source} />
-                        <div className="mt-2 line-clamp-3 text-sm font-medium leading-snug text-fg">{b.feed.title}</div>
-                        <div className="mt-1 font-mono text-[11px] text-fg-subtle">{b.feed.referenceNo}</div>
+                        <div className="mt-2 line-clamp-3 break-words text-sm font-medium leading-snug text-fg" title={b.feed.title}>
+                          {b.feed.title}
+                        </div>
+                        <Reference value={b.feed.referenceNo} />
                         <div className="mt-2 flex flex-wrap gap-1.5">
                           {chip && (
                             <Pill tone={chip.tone} dot>
@@ -149,12 +178,16 @@ export default function PipelineBoard() {
                       <Mail size={10} />
                       Email enquiry
                     </Pill>
-                    <div className="mt-2 line-clamp-3 text-sm font-medium leading-snug text-fg">{enquiry.title}</div>
+                    <div className="mt-2 line-clamp-3 break-words text-sm font-medium leading-snug text-fg" title={enquiry.title}>
+                      {enquiry.title}
+                    </div>
                     <div className="mt-1 text-[11px] text-fg-subtle">Parked until the RFP attachment arrives</div>
                   </div>
                 )}
-                {items.length === 0 && extra.length === 0 && !showEnquiry && (
-                  <div className="rounded-xl border border-dashed border-line-subtle p-3 text-center text-xs text-fg-faint">Empty</div>
+                {count === 0 && (
+                  <div className="rounded-xl border border-dashed border-line-subtle px-3 py-4 text-center text-xs leading-snug text-fg-subtle">
+                    {col.empty}
+                  </div>
                 )}
               </div>
             </div>

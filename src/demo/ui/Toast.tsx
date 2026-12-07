@@ -17,7 +17,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push = useCallback((text: string, kind: Kind = 'info') => {
     const id = ++seq.current
     setToasts((t) => [...t, { id, kind, text }].slice(-3))
-    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 2800)
+    // Long messages stay up long enough to be read (about 2.8 s for a short line, 7 s at most).
+    const ms = Math.min(7000, Math.max(2800, text.length * 55))
+    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), ms)
   }, [])
 
   const value = useMemo(() => push, [push])
@@ -25,7 +27,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={value}>
       {children}
-      <div className="pointer-events-none fixed inset-x-0 bottom-5 z-50 flex flex-col items-center gap-2 px-4 sm:items-end sm:px-6">
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-none fixed inset-x-0 bottom-5 z-50 flex flex-col items-center gap-2 px-4 sm:items-end sm:px-6"
+      >
         <AnimatePresence>
           {toasts.map((t) => (
             <motion.div
@@ -37,13 +43,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               className="pointer-events-auto flex max-w-sm items-start gap-2.5 rounded-xl border border-line bg-elevated px-3.5 py-2.5 text-sm text-fg shadow-xl shadow-black/20"
             >
               <span
+                aria-hidden
                 className={`mt-0.5 shrink-0 ${
                   t.kind === 'ok' ? 'text-success-dot' : t.kind === 'warn' ? 'text-warn-dot' : 'text-brand'
                 }`}
               >
                 {t.kind === 'ok' ? <Check size={15} /> : t.kind === 'warn' ? <TriangleAlert size={15} /> : <Info size={15} />}
               </span>
-              <span>{t.text}</span>
+              <span className="min-w-0 break-words">{t.text}</span>
             </motion.div>
           ))}
         </AnimatePresence>

@@ -218,6 +218,10 @@ export interface PackManifestChild {
   title: string
   startPage: number
   endPage: number
+  /** The team section's people: `cv:<personId>`, the key a Word copy of that CV is uploaded under (absent on older files). */
+  key?: string
+  /** An uploaded Word copy stands in for this part. */
+  edited?: boolean
 }
 
 export interface PackManifestEntry {
@@ -230,6 +234,8 @@ export interface PackManifestEntry {
   attached: boolean
   /** House pack: the past-work jobs, or the team's people, inside the section (absent on older files). */
   children?: PackManifestChild[]
+  /** An uploaded Word copy stands in for the page HIVE would have written (absent on older files). */
+  edited?: boolean
 }
 
 /** "final" when nothing is left to insert, approve or fill; "review" otherwise (every page carries a review tag). */
@@ -284,6 +290,28 @@ export interface PackFiles {
   generatedAt: string | null
   pdf: PackPdfFile | null
   docx: PackDocxFile | null
+}
+
+// ── Word copies of pack documents (download, edit in Word, upload back) ─────
+
+/** A Word copy the team uploaded for one pack document: it replaces the generated one until removed. */
+export interface PackEdit {
+  filename: string
+  bytes: number
+  /** ISO time of the upload. */
+  updatedAt: string
+}
+
+/** GET /pack/edits: the uploaded copies by key, and the keys that can be edited this way. */
+export interface PackEditsListing {
+  /** By pack item key, or `cv:<personId>` for one team member's CV. */
+  edits: Record<string, PackEdit>
+  editable: string[]
+}
+
+/** The answer of PUT /pack/edits. */
+export interface PackEditSaved extends PackEdit {
+  key: string
 }
 
 // ── Submission covers + checklist ──────────────────────────────────────────
@@ -445,6 +473,48 @@ export interface ServerPack {
   approved: string[]
   /** Files uploaded for a checklist document (by document name), or added to the pack on their own (by `up:…` key). */
   uploads?: Record<string, { documentId: string; vaultDocumentId: string; filename: string; pages?: number }>
+}
+
+/** A file the company already holds that could go where a document is still missing. */
+export interface HeldSuggestion {
+  documentId: string
+  vaultDocumentId: string
+  /** The document's name in the vault. */
+  name: string
+  filename: string
+  pages: number
+  source: 'vault' | 'upload'
+  /** "Document Vault", "Uploaded for this tender" or "Uploaded for <tender>". */
+  sourceLabel: string
+  validTill: string | null
+  /** "same": the same kind of document. "related": covers part of it, or needs a look inside. */
+  match: 'same' | 'related'
+  /** One sentence saying why it is suggested. */
+  why: string
+}
+
+/** One document the pack still prints "To be inserted" for. */
+export interface MissingItem {
+  key: string
+  title: string
+  reason: string | null
+  /** What it needs: a file, a clean copy of an unreadable one, signing on stamp paper, writing, or nothing yet. */
+  fix: 'attach' | 'reupload' | 'execute' | 'write' | 'wait'
+  hint: string
+  mandatory: boolean
+  suggestions: HeldSuggestion[]
+}
+
+export interface PackMissing {
+  total: number
+  missing: number
+  /** How many of the missing documents have at least one file to suggest. */
+  suggested: number
+  items: MissingItem[]
+  /** Documents a vault file was inserted into from this list. */
+  inserted: { key: string; title: string; documentId: string; filename: string }[]
+  /** The tender's stored files after the call (what `ServerPack.uploads` holds). */
+  uploads: NonNullable<ServerPack['uploads']>
 }
 
 export interface DocumentUploadOptions {

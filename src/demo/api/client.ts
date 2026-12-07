@@ -2,43 +2,46 @@ import type { CompanyProfile, Experience, FeedItem, Gaps } from '../data/types'
 import { HIVE_API } from './config'
 import type {
   AnswerInput,
-  AssessmentVersion,
-  CompanyFact,
-  DocumentUploadOptions,
-  DocumentUploadResult,
-  FeedbackInput,
-  HiveHealth,
-  HiveMeta,
-  LiveRunEvent,
-  OpenQuestion,
-  OutcomeInput,
-  OutcomeRecord,
-  OutcomeResponse,
-  PackFiles,
-  PackFormat,
-  PackGenerateResult,
-  RunSummary,
-  SubmissionChecklist,
-  TenderCategories,
-  TenderDetail,
-  TenderSummary,
-  UploadOptions,
-  UploadResult,
-  AuthoredDocument,
-  DocumentsListing,
-  DraftDocument,
   ArchiveFacets,
   ArchiveFile,
   ArchivePassages,
   ArchiveSearchInput,
   ArchiveSearchResult,
   ArchiveStatus,
+  AssessmentVersion,
+  AuthoredDocument,
+  CompanyFact,
+  DocumentsListing,
+  DocumentUploadOptions,
+  DocumentUploadResult,
+  DraftDocument,
+  FeedbackInput,
+  HiveHealth,
+  HiveMeta,
   JobFacets,
+  LiveRunEvent,
+  OpenQuestion,
+  OutcomeInput,
+  OutcomeRecord,
+  OutcomeResponse,
+  PackEditSaved,
+  PackEditsListing,
+  PackFiles,
+  PackFormat,
+  PackGenerateResult,
+  PackMissing,
   PastWorkChoiceInput,
   PastWorkCriterion,
   PastWorkListing,
+  RunSummary,
+  SubmissionChecklist,
   TeamChoiceInput,
   TeamListing,
+  TenderCategories,
+  TenderDetail,
+  TenderSummary,
+  UploadOptions,
+  UploadResult,
 } from './types'
 
 /** A non-2xx answer from the service; `message` carries FastAPI's `detail`. */
@@ -192,6 +195,48 @@ export const packFileUrl = (slug: string, fmt: PackFormat) => `${HIVE_API}/api/t
  */
 export const packPageUrl = (slug: string, n: number, w = 900, v?: string) =>
   `${HIVE_API}/api/tenders/${enc(slug)}/pack/pages/${n}.jpg?w=${w}${v ? `&v=${enc(v)}` : ''}`
+
+// ── Word copies of pack documents ──────────────────────────────────────────
+// One document of the pack as a Word file: download it, edit it in Word, upload it back. The
+// uploaded copy replaces the generated one in every later bid pack file until it is removed.
+// `key` is a pack item's key as the made file's manifest gives it, or `cv:<personId>` for one
+// team member's CV. A service without these routes answers 404.
+
+/** The Word file type the service takes. */
+export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+/** The largest Word copy the service takes (it answers 413 above this). */
+export const PACK_EDIT_MAX_BYTES = 15 * 1024 * 1024
+
+/** The uploaded Word copies of a tender, and the keys that can be edited this way. */
+export const listPackEdits = (slug: string, init?: { signal?: AbortSignal }) =>
+  request<PackEditsListing>(`/api/tenders/${enc(slug)}/pack/edits`, init)
+/** The document as a Word file (an attachment): the latest uploaded copy when there is one, else a freshly made one. */
+export const packEditDocxUrl = (slug: string, key: string) => `${HIVE_API}/api/tenders/${enc(slug)}/pack/edits/docx?key=${enc(key)}`
+/**
+ * Stores an edited Word copy (the raw .docx bytes). 422 carries a sentence for the person, 409
+ * means the document cannot be edited this way, 413 that the file is over the size limit.
+ */
+export const uploadPackEdit = (slug: string, key: string, file: Blob, filename: string) =>
+  request<PackEditSaved>(`/api/tenders/${enc(slug)}/pack/edits?key=${enc(key)}&filename=${enc(filename)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': DOCX_MIME },
+    body: file,
+  })
+/** Removes the uploaded copy, so the generated document prints again; `removed` is false when there was none. */
+export const removePackEdit = (slug: string, key: string) =>
+  request<{ removed: boolean }>(`/api/tenders/${enc(slug)}/pack/edits?key=${enc(key)}`, { method: 'DELETE' })
+
+// ── Documents still to insert, and the ones the company already holds ─────
+
+/** Every "To be inserted" document of the pack, with the vault files that are the same kind of document. */
+export const fetchPackMissing = (slug: string, init?: { signal?: AbortSignal }) =>
+  request<PackMissing>(`/api/tenders/${enc(slug)}/pack/missing`, init)
+/** Inserts a file the company already holds into the document `key` (no upload). 409 carries a sentence for the person. */
+export const attachHeldDocument = (slug: string, key: string, documentId: string) =>
+  request<PackMissing>(`/api/tenders/${enc(slug)}/pack/missing/attach`, json({ key, documentId }))
+/** Takes a file inserted that way out again; a file the team uploaded themselves is never removed. */
+export const detachHeldDocument = (slug: string, key: string) =>
+  request<PackMissing & { removed: boolean }>(`/api/tenders/${enc(slug)}/pack/missing/attach?key=${enc(key)}`, { method: 'DELETE' })
 
 // ── Pre-submission checklist ───────────────────────────────────────────────
 

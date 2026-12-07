@@ -22,7 +22,7 @@ const ICON: Record<LogKind, { node: ReactNode; cls: string }> = {
 export default function TypewriterLog({
   lines,
   running,
-  title = 'Kieth · live reasoning',
+  title = 'Kieth · working notes',
   maxHeight = 300,
   className = '',
 }: {
@@ -44,7 +44,7 @@ export default function TypewriterLog({
     <div className={`overflow-hidden rounded-2xl border border-line bg-surface ${className}`}>
       <div className="flex items-center justify-between border-b border-line-subtle px-4 py-2.5">
         <div className="flex items-center gap-2 text-xs font-medium text-fg-muted">
-          <span className="relative flex h-2 w-2">
+          <span className="relative flex h-2 w-2" aria-hidden>
             {running && (
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand opacity-60" />
             )}
@@ -53,15 +53,22 @@ export default function TypewriterLog({
           {title}
         </div>
         <span className="font-mono text-[10px] uppercase tracking-wider text-fg-faint">
-          {running ? 'streaming' : lines.length ? 'complete' : 'idle'}
+          {running ? 'working' : lines.length ? 'finished' : 'not started'}
         </span>
       </div>
       <div
         ref={ref}
+        role="log"
+        aria-label={title}
+        tabIndex={0}
         className="scrollbar-themed overflow-y-auto px-4 py-3 font-mono text-[12px] leading-5"
         style={{ maxHeight }}
       >
-        {lines.length === 0 && <div className="text-fg-faint">Waiting for a run…</div>}
+        {lines.length === 0 && (
+          <div className="text-fg-subtle">
+            {running ? 'Starting… the first notes appear in a few seconds.' : 'Nothing yet. Notes appear here once the analysis starts.'}
+          </div>
+        )}
         <AnimatePresence initial={false}>
           {lines.map((l, i) => {
             const icon = ICON[l.kind]
@@ -74,7 +81,9 @@ export default function TypewriterLog({
                 transition={{ duration: 0.22, ease: 'easeOut' }}
                 className={`flex items-start gap-2 ${l.kind === 'step' ? 'mt-2 font-semibold text-fg first:mt-0' : 'text-fg-muted'}`}
               >
-                <span className={`mt-1.5 grid h-3 w-3 shrink-0 place-items-center ${icon.cls}`}>{icon.node}</span>
+                <span className={`mt-1 grid h-3 w-3 shrink-0 place-items-center ${icon.cls}`} aria-hidden>
+                  {icon.node}
+                </span>
                 <span className="min-w-0 break-words">
                   {l.text}
                   {l.meta && <span className="ml-2 text-fg-faint">{l.meta}</span>}

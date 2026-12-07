@@ -106,6 +106,16 @@
   box-shadow: 0 0 0 1px var(--ti-glow-border, transparent), 0 18px 60px -18px var(--ti-glow, transparent);
 }
 
+/* Keyboard focus inside the prototype: one solid brand outline on anything
+   clickable that does not set its own. In the base layer so a control's own
+   focus utilities (outline-none + ring) still win. */
+@layer base {
+  .ti-root :where(a, button, summary, [role='button'], [role='tab'], [tabindex]:not([tabindex='-1'])):focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+}
+
 /* Reveal sequence used on the report once an analysis completes. */
 @keyframes ti-rise {
   from { opacity: 0; transform: translateY(10px); }

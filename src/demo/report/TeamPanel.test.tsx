@@ -25,7 +25,7 @@ import { isTeamRow } from '../pack/model'
 import { DemoStoreProvider } from '../state/DemoStore'
 import { ToastProvider } from '../ui/Toast'
 import DocumentsTab from './DocumentsTab'
-import { TeamPanel, TeamView, type TeamPackLine } from './TeamPanel'
+import { AlternativeRow, PersonCard, TeamPanel, TeamView, type TeamPackLine } from './TeamPanel'
 
 // Server-side renders (no DOM, no effects) of the live Team panel: its states, a role block, a
 // person card and the alternatives, saving, the privacy of what it shows, the save round trip
@@ -79,7 +79,7 @@ describe('DocumentsTab', () => {
       <DataCtx.Provider value={data}>
         <DemoStoreProvider>
           <ToastProvider>
-            <MemoryRouter initialEntries={[`/demo/t/${bundle.feed.id}?tab=documents${v === 'pack' ? '&view=pack' : ''}`]}>
+            <MemoryRouter initialEntries={[`/demo/t/${bundle.feed.id}?tab=documents${v === 'pack' ? '&sub=pack' : ''}`]}>
               <DocumentsTab bundle={bundle} onGo={noop} />
             </MemoryRouter>
           </ToastProvider>
@@ -220,6 +220,16 @@ describe('a role block', () => {
     expect(writer).toContain('1 of 2 needed · 1 short')
   })
 
+  it('says what the role asks in one line, with its chips behind "Change"', () => {
+    const ask = (block: string) => block.match(/<span data-ask-summary[^>]*>(.*?)<\/span>/)?.[1] ?? ''
+    expect(ask(lead)).toBe('1 person · min 10 years · Postgraduate in mass communication')
+    expect(ask(writer)).toBe('2 people · min 3 years · any degree')
+    const change = lead.match(/<button type="button" aria-expanded="false" aria-controls="([^"]+)"[^>]*>Change<\/button>/)
+    expect(change).toBeTruthy()
+    // The chips are in the page, closed, under the id the button names.
+    expect(lead).toMatch(new RegExp(`<div id="${change?.[1]}" hidden="">.*?role="group" aria-label="What the role asks"`))
+  })
+
   it('shows what the role asks as editable chips, with the tender\'s own degree wording', () => {
     expect(lead).toContain('Asks for')
     for (const chip of ['1 person', 'Min 10 years', 'Postgraduate in mass communication']) expect(lead).toMatch(new RegExp(`aria-expanded="false"[^>]*><span class="truncate">${chip}</span>`))
@@ -238,8 +248,8 @@ describe('a role block', () => {
     expect(lead).toContain('Proposed in 4 past bids')
     expect(lead).toContain('Make-Believe Expo 2026 · Oct 2026 · Team Leader · 11 years stated')
     expect(lead).toContain('CV on file')
-    expect(lead).toContain('href="https://assets.example.com/staff/P001-cv.pdf"')
-    expect(lead).toContain('Open p. 1-2')
+    expect(lead).toMatch(/<a href="https:\/\/assets\.example\.com\/staff\/P001-cv\.pdf"[^>]*title="Open the CV of Person P001 at p\. 1-2"[^>]*aria-label="Open the CV of Person P001 \(opens in a new tab\)"[^>]*>.*?CV<\/a>/)
+    expect(text(lead)).toContain('CV on file p. 1-2')
     expect(lead).toContain('href="https://assets.example.com/staff/P001-mba.pdf"')
     expect(text(lead)).toContain('Experience letter, Imaginary Events Pvt Ltd (not stored)')
     expect(lead).toContain('Full staff record')
@@ -257,7 +267,7 @@ describe('a role block', () => {
   })
 
   it('lists the alternatives with their staff-list and CV labels, warnings on demand, and Add', () => {
-    expect(lead).toContain('Alternatives · 2')
+    expect(lead).toMatch(/<button type="button" data-alternatives="true"[^>]*>.*?2 alternatives<\/button>/)
     expect(lead).toContain('Partly meets')
     expect(lead).toContain('Not on the staff list')
     expect(lead).toContain('Known from past bids')
@@ -273,6 +283,107 @@ describe('a role block', () => {
     expect(lead).toContain('aria-label="Remove the role Project Head cum Team Leader"')
     expect(html).toContain('+ Add a role')
     expect(html).toMatch(/<option value="graphic_design">Graphic designer<\/option>/)
+  })
+})
+
+describe('what a role shows before anything is opened', () => {
+  const checks = ['Known only from past bids (no staff folder)', 'Degree not proved by a certificate on file', 'No CV on file']
+  const listing = listingOf({
+    roles: [
+      wireRole('aaaaaaaaaaaa', { picks: [wirePerson('P001', { warnings: checks }), wirePerson('P005', { name: 'Person P005' }), wirePerson('P006', { name: 'Person P006' })], needed: 3, covered: 3 }),
+      wireRole('bbbbbbbbbbbb', { role: 'Content Writer', family: 'content_writer', familyLabel: 'Content writer' }),
+    ],
+  })
+  const html = view(ready(listing))
+  const [lead, writer] = blocks(html)
+  /** The role's row: everything before its body. */
+  const row = (block: string) => block.slice(0, block.search(/<div id="[^"]+"( hidden="")? class="sm:pl-7.5">/))
+  /** Each picked person's card, in order. */
+  const cards = (block: string): string[] => block.split('<article data-person').slice(1).map((c) => c.slice(0, c.indexOf('</article>')))
+  /** The card with its closed details taken out: what is in sight. */
+  const inSight = (card: string) => card.replace(/<div id="[^"]+" hidden="" data-person-details="true">.*$/, '')
+
+  it('names who is picked in the role row, with initials, and counts the rest', () => {
+    const people = row(lead).match(/<span data-role-people[^>]*>.*?<\/span><\/span>(?:<span[^>]*>\+1<\/span>)?<\/span>/)?.[0] ?? ''
+    expect(text(people)).toContain('PP Person P001')
+    expect(text(people)).toContain('PP Person P005')
+    expect(people).toMatch(/title="Person P006"[^>]*>\+1<\/span>/)
+    expect(people).not.toContain('>Person P006<')
+    // Nobody picked: no names, and the count says so.
+    const empty = blocks(view(ready(listingOf({ roles: [wireRole('x', { picks: [], covered: 0 })] }))))[0]
+    expect(row(empty)).not.toContain('data-role-people')
+    expect(row(empty)).toContain('0 of 1 needed · 1 short')
+  })
+
+  it('shows an amber chip with the points to check across the picked people, and none when all is clean', () => {
+    expect(row(lead)).toMatch(/pill-warn[^>]*><span[^>]*>3 to check<\/span>/)
+    expect(row(lead)).toContain('title="Known only from past bids (no staff folder)\nDegree not proved by a certificate on file\nNo CV on file"')
+    expect(row(writer)).not.toContain('to check')
+  })
+
+  it('keeps the role row to the role, its family and where it is asked', () => {
+    expect(row(lead)).toContain('Project Head cum Team Leader')
+    expect(row(lead)).toContain('Team leader</span>')
+    expect(row(lead)).toContain('p. 18, cl. 5.3')
+    expect(row(lead)).toContain('3 of 3 needed')
+    // No facts about the people in the row itself.
+    for (const fact of ['Senior Manager', '12 years', 'MBA (Marketing)']) expect(row(lead)).not.toContain(fact)
+  })
+
+  it('shows a picked person as a grid of one-line facts, with the certificates on file as chips', () => {
+    const seen = inSight(cards(lead)[0])
+    const facts = seen.match(/<dl data-person-facts[^>]*>(.*?)<\/dl>/)?.[1] ?? ''
+    expect(facts.match(/<dt[^>]*>(.*?)<\/dt>/g)?.map((d) => d.replace(/<[^>]+>/g, ''))).toEqual(['Designation', 'Years', 'Qualification', 'Past bids', 'CV', 'Enclosures'])
+    expect(text(facts)).toContain('Proposed in 4 past bids · last as Team Leader')
+    expect(facts).toMatch(/<a href="https:\/\/assets\.example\.com\/staff\/P001-mba\.pdf"[^>]*aria-label="Open MBA degree certificate \(opens in a new tab\)"[^>]*rounded-full/)
+    expect(facts).toMatch(/<span class="[^"]*rounded-full[^"]*border-dashed[^"]*"[^>]*>.*?Experience letter, Imaginary Events Pvt Ltd <span class="text-fg-faint">\(not stored\)<\/span>/)
+  })
+
+  it('holds the checks, every point to check, the last bids and the staff record behind "Why they fit"', () => {
+    const [first] = cards(lead)
+    const why = first.match(/<button type="button" data-why="true" aria-expanded="false" aria-controls="([^"]+)"[^>]*>Why they fit/)
+    expect(why).toBeTruthy()
+    expect(first).toContain(`<div id="${why?.[1]}" hidden="" data-person-details="true">`)
+    const details = first.match(/data-person-details="true">(.*)$/)?.[1] ?? ''
+    expect(details.match(/<dt[^>]*>(.*?)<\/dt>/g)?.map((d) => d.replace(/<[^>]+>/g, ''))).toEqual(['Checks', 'To check', 'Last bids', 'Staff record'])
+    const seen = inSight(first)
+    for (const hiddenFact of ['Years clear the minimum of 10', 'Make-Believe Expo 2026 · Oct 2026', 'Full staff record', 'No CV on file']) {
+      expect(seen).not.toContain(`>${hiddenFact}`)
+      expect(details).toContain(hiddenFact)
+    }
+  })
+
+  it('never folds a point to check away: the first is on the card in words, the rest as a count that opens them', () => {
+    const [first, second] = cards(lead).map(inSight)
+    expect(first).toMatch(/<span data-cautions[^>]*>.*?title="Known only from past bids \(no staff folder\)">Known only from past bids \(no staff folder\)<\/span><button[^>]*aria-expanded="false"[^>]*>\+2 more<\/button>/)
+    expect(second).not.toContain('data-cautions')
+  })
+
+  it('opens the details when asked to start open', () => {
+    const open = renderToStaticMarkup(<PersonCard person={listing.roles[0].picks[0]} pinned={false} busy={false} alternatives={[]} onRemove={noop} onSwap={noop} detailsOpen />)
+    expect(open).toMatch(/data-why="true" aria-expanded="true"/)
+    expect(open).toMatch(/<div id="[^"]+" data-person-details="true">/)
+    expect(open).not.toContain('hidden=""')
+  })
+
+  it('keeps the alternatives closed behind their count, one line each, and opens them when nobody is picked', () => {
+    const toggle = writer.match(/<button type="button" data-alternatives="true" aria-expanded="(true|false)" aria-controls="([^"]+)"/)
+    expect(toggle?.[1]).toBe('false')
+    expect(writer).toContain(`<div id="${toggle?.[2]}" hidden="" class="w-full">`)
+    const line = renderToStaticMarkup(
+      <ul>
+        <AlternativeRow person={listing.roles[1].alternatives[0]} busy={false} onAdd={noop} />
+      </ul>,
+    )
+    expect(text(line.match(/<span data-person-line[^>]*>.*?<\/span><\/span>/)?.[0] ?? '')).toBe(' Senior Manager, Events Years not known CV from a past bid ')
+    expect(line).toMatch(/aria-expanded="false"[^>]*title="Not on the current staff list\nYears could not be confirmed"[^>]*>.*?2 warnings<\/button>/)
+    expect(line).not.toContain('aria-label="Warnings"')
+    const nobody = view(ready(listingOf({ roles: [wireRole('x', { picks: [], covered: 0 })] })))
+    expect(nobody).toMatch(/data-alternatives="true" aria-expanded="true"/)
+  })
+
+  it('says the whole panel in one short line', () => {
+    expect(html.match(/<p class="[^"]*truncate[^"]*">(.*?)<\/p>/)?.[1]).toBe('People and CVs picked for each role of this bid.')
   })
 })
 
@@ -413,7 +524,8 @@ describe('saving', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ key: 'aaaaaaaaaaaa', pinned: ['P002'], removed: ['P001'], spec: null })
     const html = view(state)
     expect(html).toContain('Saved')
-    const picked = html.slice(html.indexOf('Picked for the bid'), html.indexOf('Alternatives ·'))
+    expect(html).toContain('data-alternatives')
+    const picked = html.slice(html.indexOf('Picked for the bid'), html.indexOf('data-alternatives'))
     expect(picked).toContain('Person P002')
     expect(picked).toContain('Added by you')
     expect(html).toContain('1 person removed by you.')

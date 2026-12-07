@@ -114,3 +114,33 @@ export function clamp(n: number, lo: number, hi: number): number {
 export function pct(n: number): string {
   return `${Math.round(n)}%`
 }
+
+/**
+ * A tender reference fit to show: the number alone, without the reading note that sometimes follows it
+ * ("RFP No. 4048/2-8-1035/2026-27 (cover and NIB). The page footer…"), and '' when the text only says
+ * that no number was found. Callers keep the full text for the tooltip.
+ */
+export function refLabel(ref: string | null | undefined): string {
+  const s = (ref ?? '').trim()
+  if (!s || /^[-–—]+$/.test(s)) return ''
+  if (/^(not\s+(specified|stated|given|found|available|printed|mentioned)|no\s+(tender|reference|ref|nit|rfp|bid)\b|none\b|nil\b|n\/?a\b|unknown\b)/i.test(s)) return ''
+  // "RFP No. 4048/…" has a full stop of its own: only cut once the number itself has been seen.
+  for (const m of s.matchAll(/\s\(|\.\s|;\s/g)) {
+    const head = s.slice(0, m.index)
+    if (/\d/.test(head) && head.length >= 8) return head.trim()
+  }
+  return s
+}
+
+/**
+ * The short form of a question's explanation. The service writes it as
+ * "<requirement> (<page>). What we have: <ours>"; the requirement is already the ask itself, so the
+ * short form starts at what we have. Any other wording is returned as it is.
+ */
+export function weHaveLead(why: string | null | undefined): string {
+  const s = (why ?? '').trim()
+  const at = s.indexOf('What we have:')
+  const lead = at > 0 ? s.slice(at).trim() : s
+  // "What we have:" with nothing after it says nothing: keep the full sentence then.
+  return lead.length > 'What we have:'.length ? lead : s
+}

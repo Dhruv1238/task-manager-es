@@ -21,7 +21,7 @@ import {
 import { DemoStoreProvider } from '../state/DemoStore'
 import { ToastProvider } from '../ui/Toast'
 import DocumentsTab from './DocumentsTab'
-import { PastWorkPanel, PastWorkView } from './PastWorkPanel'
+import { AlternativeRow, PastWorkPanel, PastWorkView, PickCard } from './PastWorkPanel'
 
 // Server-side renders (no DOM, no effects): the panel's states and markup, the
 // Documents tab in both modes, and the save round trip through the real client
@@ -190,7 +190,7 @@ describe('DocumentsTab', () => {
       <DataCtx.Provider value={{ ...STATIC_DATA, live }}>
         <DemoStoreProvider>
           <ToastProvider>
-            <MemoryRouter initialEntries={[`/demo/t/${bundle.feed.id}?tab=documents${view === 'pack' ? '&view=pack' : ''}`]}>
+            <MemoryRouter initialEntries={[`/demo/t/${bundle.feed.id}?tab=documents${view === 'pack' ? '&sub=pack' : ''}`]}>
               <DocumentsTab bundle={bundle} onGo={noop} />
             </MemoryRouter>
           </ToastProvider>
@@ -295,6 +295,15 @@ describe('a requirement block', () => {
     expect(html).toContain('1 requirement · 1 short of proof')
   })
 
+  it('shows the filter as one line, with its chips behind "Change"', () => {
+    const summary = html.match(/<span data-filter-summary[^>]*>(.*?)<\/span>/)?.[1] ?? ''
+    expect(summary).toBe('Social media &amp; digital · min ₹3 Cr (this service) · since 1 Apr 2023 · Govt / PSU clients · certificate needed')
+    const change = html.match(/<button type="button" aria-expanded="false" aria-controls="([^"]+)"[^>]*>Change<\/button>/)
+    expect(change).toBeTruthy()
+    // The chips are in the page, closed, under the id the button names.
+    expect(html).toMatch(new RegExp(`<div id="${change?.[1]}" hidden="">.*?role="group" aria-label="What to look for"`))
+  })
+
   it('shows the filter as chips', () => {
     expect(html).toContain('Looking for')
     expect(html).toContain('aria-label="Remove Social media &amp; digital"')
@@ -340,22 +349,30 @@ describe('a requirement block', () => {
   it('offers Remove and Swap on picks and Add on alternatives, by name', () => {
     expect(html).toContain('aria-label="Remove Social media &amp; digital for Campaign J0000000001"')
     expect(html).toContain('aria-label="Swap Social media &amp; digital for Campaign J0000000001"')
-    expect(html).toContain('Alternatives · 2')
+    expect(html).toMatch(/<button type="button" data-alternatives="true"[^>]*>.*?2 alternatives<\/button>/)
     expect(html).toContain('aria-label="Add Digital campaign for the Make-Believe Expo"')
     expect(html).toContain('1 warning')
     expect(html).toContain('1 job removed by you.')
     expect(html).toContain('Put it back')
   })
 
-  it('prints the value text exactly as the service sent it', () => {
+  it('prints the value text exactly as the service sent it, one click away, and the short figure on the card', () => {
     const odd = criterion({
-      picks: [wirePick('J1', { value: { amountInr: '999', basis: 'unknown', scope: 'order', text: 'Rs 1,23,45,678 (as printed)', compositeNote: null } })],
+      picks: [wirePick('J1', { value: { amountInr: '12345678', basis: 'unknown', scope: 'order', text: 'Rs 1,23,45,678 (as printed)', compositeNote: null } })],
+      alternatives: [],
     })
     const out = view(ready([odd]))
-    expect(out).toContain('Rs 1,23,45,678 (as printed)')
-    expect(out).toContain('order value')
-    expect(out).not.toContain('999')
-    expect(out).not.toContain('₹')
+    // The value row of the details is the service's text, untouched.
+    const line = out.match(/<p data-value-line[^>]*>(.*?)<\/p>/)?.[1].replace(/<[^>]+>/g, '') ?? ''
+    expect(line).toBe('Rs 1,23,45,678 (as printed) · order value')
+    // The card itself carries the amount in the house format, with the printed text on hover.
+    const facts = out.match(/<span data-job-facts[^>]*>.*?<\/span><\/span>/)?.[0] ?? ''
+    expect(facts).toContain('>₹1.23 Cr<')
+    expect(facts).toContain('title="Rs 1,23,45,678 (as printed) · order value"')
+    expect(facts).not.toContain('order value<')
+    // No amount from the service: its text stands on the card too.
+    const textOnly = criterion({ picks: [wirePick('J1', { value: { amountInr: null, basis: 'unknown', scope: 'order', text: 'Rs 9 lakh (approx.)', compositeNote: null } })], alternatives: [] })
+    expect(view(ready([textOnly])).match(/<span data-job-facts[^>]*>.*?<\/span><\/span>/)?.[0]).toContain('>Rs 9 lakh (approx.)<')
   })
 
   it('never links an order that is not stored or not http', () => {
@@ -403,7 +420,7 @@ describe('a requirement block', () => {
     expect(ticks).toContain('Order dated 12 Mar 2024, within the window.')
     expect(ticks.match(/<li/g)).toHaveLength(2)
     expect(out.indexOf('aria-label="Why it qualifies"')).toBeLessThan(out.indexOf('aria-label="Warnings"'))
-    expect(out.indexOf('Amount uncertain in the scan')).toBeGreaterThan(out.indexOf('within the window.'))
+    expect(out.lastIndexOf('Amount uncertain in the scan')).toBeGreaterThan(out.indexOf('within the window.'))
   })
 
   it('puts the work order number before the date in the meta line', () => {
@@ -553,6 +570,111 @@ describe('a requirement block', () => {
     expect(out).toContain('PR &amp; media relations (12)')
     expect(out).not.toContain('Event management')
   })
+
+  it('sets the pills in the title line, after the title, on picks and alternatives', () => {
+    // one line holds the title (cut to fit, whole on hover) and its pills, which never shrink away
+    const titleLine = (html: string, title: string) => html.match(new RegExp(`<div data-title-line[^>]*>(?:(?!</div>).)*${title}(?:(?!</div>).)*</div>`))?.[0] ?? ''
+    const added = titleLine(html, 'Social media &amp; digital for Campaign J0000000002')
+    expect(added).toMatch(/<h3[^>]*truncate[^>]*title="Social media &amp; digital for Campaign J0000000002">Social media &amp; digital for Campaign J0000000002<\/h3>.*Added by you.*Not verified/)
+    const alternative = titleLine(html, 'Digital campaign for the Make-Believe Expo')
+    expect(alternative).toMatch(/Digital campaign for the Make-Believe Expo<\/span>.*Does not meet/)
+  })
+
+  it('says so on an alternative whose value is not on file', () => {
+    const blank = { amountInr: null, basis: 'unknown', scope: 'none', text: '', compositeNote: null }
+    const out = view(ready([criterion({ picks: [], alternatives: [wirePick('J0000000005', { title: 'Unpriced alternative', value: blank })] })]))
+    expect(out).toContain('value not on file')
+  })
+})
+
+describe('what a block shows before anything is opened', () => {
+  const html = view(ready([criterion()]))
+  /** Each picked job's card, in order. */
+  const cards = (out: string): string[] => out.split('<article data-pick').slice(1).map((c) => c.slice(0, c.indexOf('</article>')))
+  /** The card with its closed details taken out: what is in sight. */
+  const inSight = (card: string) => card.replace(/<div id="[^"]+" hidden="" data-pick-details="true">.*$/, '')
+
+  it('keeps a picked job to two lines: title and Meets, then client, year and value', () => {
+    const [first] = cards(html)
+    const seen = inSight(first)
+    expect(seen).toContain('Social media &amp; digital for Campaign J0000000001')
+    expect(seen).toMatch(/pill-success[^>]*><span[^>]*>Meets/)
+    const facts = seen.match(/<span data-job-facts[^>]*>(.*?)<\/span><\/span>/)?.[1].replace(/<[^>]+>/g, '|') ?? ''
+    expect(facts.split('|').filter(Boolean)).toEqual(['MoIA', '2024', '₹60 L'])
+    // No sentence in the closed card: the line item, certificate details and checks wait behind "Why it fits".
+    for (const hiddenFact of ['Ran the official handles', 'line item in the order', 'Completion certificate · 4 Apr 2024', 'Line item in the order', 'New Delhi']) {
+      expect(seen).not.toContain(hiddenFact)
+      expect(first).toContain(hiddenFact)
+    }
+  })
+
+  it('opens the proof from small buttons, and swaps and removes from icon buttons with a name and a tip', () => {
+    const seen = inSight(cards(html)[0])
+    expect(seen).toMatch(/<a href="https:\/\/assets\.example\.com\/wo\.pdf#page=4"[^>]*aria-label="Open order at p\. 4: WO Campaign\.pdf \(opens in a new tab\)"[^>]*>.*?Order<\/a>/)
+    expect(seen).toMatch(/<a href="https:\/\/assets\.example\.com\/cc\.pdf#page=1"[^>]*aria-label="Open certificate: Completion MoIA\.pdf \(opens in a new tab\)"[^>]*>.*?Certificate<\/a>/)
+    expect(seen).toMatch(/<button[^>]*title="Swap for an alternative"[^>]*aria-label="Swap Social media &amp; digital for Campaign J0000000001"[^>]*><svg/)
+    expect(seen).toMatch(/<button[^>]*aria-label="Remove Social media &amp; digital for Campaign J0000000001"[^>]*title="Remove from the picks"[^>]*><svg/)
+  })
+
+  it('holds the details behind "Why it fits", closed, under the id the button names', () => {
+    for (const card of cards(html)) {
+      const why = card.match(/<button type="button" data-why="true" aria-expanded="false" aria-controls="([^"]+)"[^>]*>Why it fits/)
+      expect(why).toBeTruthy()
+      expect(card).toContain(`<div id="${why?.[1]}" hidden="" data-pick-details="true">`)
+    }
+    const details = cards(html)[0].match(/data-pick-details="true">(.*)$/)?.[1] ?? ''
+    expect(details.match(/<dt[^>]*>(.*?)<\/dt>/g)?.map((d) => d.replace(/<[^>]+>/g, ''))).toEqual(['Order', 'Value', 'Work', 'Certificate', 'Checks', 'To check'])
+  })
+
+  it('opens the details when asked to start open', () => {
+    const c = criterion()
+    const open = renderToStaticMarkup(<PickCard pick={c.picks[0]} pinned={false} busy={false} alternatives={[]} onRemove={noop} onSwap={noop} detailsOpen />)
+    expect(open).toMatch(/data-why="true" aria-expanded="true"/)
+    expect(open).toMatch(/<div id="[^"]+" data-pick-details="true">/)
+    expect(open).not.toContain('hidden=""')
+  })
+
+  it('never folds a warning away: the first is on the card in words, the rest as a count that opens them', () => {
+    const [first, second] = cards(html).map(inSight)
+    const cautions = (seen: string) => seen.match(/<span data-cautions[^>]*>.*?<\/span>(?:<button.*?<\/button>)?<\/span>/)?.[0] ?? ''
+    expect(cautions(first)).toContain('title="Value basis (GST) not stated on the order">Value basis (GST) not stated on the order<')
+    expect(cautions(first)).toMatch(/<button[^>]*aria-expanded="false"[^>]*title="Order older than the window"[^>]*>\+1 more<\/button>/)
+    expect(cautions(second)).toContain('No client certificate on file')
+    // A job with nothing to check has no amber line at all.
+    const clean = view(ready([criterion({ picks: [wirePick('J1')], alternatives: [] })]))
+    expect(clean).not.toContain('data-cautions')
+    // One warning: said in full, no count.
+    const one = view(ready([criterion({ picks: [wirePick('J1', { warnings: ['Value worked out, not printed on the order.'] })], alternatives: [] })]))
+    expect(inSight(cards(one)[0])).toContain('Value worked out, not printed on the order.')
+    expect(one).not.toContain('more</button>')
+  })
+
+  it('keeps the alternatives closed behind their count, one line each when open', () => {
+    const toggle = html.match(/<button type="button" data-alternatives="true" aria-expanded="(true|false)" aria-controls="([^"]+)"/)
+    expect(toggle?.[1]).toBe('false')
+    expect(html).toContain(`<div id="${toggle?.[2]}" hidden="" class="w-full">`)
+    const row = renderToStaticMarkup(
+      <ul>
+        <AlternativeRow pick={criterion().alternatives[0]} busy={false} addTitle="Add it on top of the picks" onAdd={noop} />
+      </ul>,
+    )
+    expect(row).toMatch(/<span class="[^"]*truncate[^"]*" title="Digital campaign for the Make-Believe Expo">/)
+    expect(row.match(/data-job-facts/g)).toHaveLength(1)
+    expect(row).toMatch(/aria-expanded="false"[^>]*title="Client type does not match"[^>]*>.*?1 warning<\/button>/)
+    // closed, an alternative's warnings are a count; the list comes on demand
+    expect(row).not.toContain('aria-label="Warnings"')
+  })
+
+  it('starts the alternatives open when nothing is picked, since adding one is the next step', () => {
+    const out = view(ready([criterion({ picks: [], shortfall: 3 })]))
+    expect(out).toMatch(/data-alternatives="true" aria-expanded="true"/)
+    expect(out).toMatch(/<div id="[^"]+" class="w-full"><ul/)
+  })
+
+  it('says the whole panel in one short line', () => {
+    const intro = html.match(/<p class="[^"]*truncate[^"]*">(.*?)<\/p>/)?.[1] ?? ''
+    expect(intro).toBe('Past jobs picked as proof for each experience requirement.')
+  })
 })
 
 describe('requirement blocks, open and closed', () => {
@@ -625,6 +747,24 @@ describe('requirement blocks, open and closed', () => {
     // The others follow their defaults.
     expect(state(all[2]).expanded).toBe(false)
     expect(state(all[3]).expanded).toBe(true)
+  })
+
+  it('gives every block its whole requirement on hover, since open or closed it shows two lines of it', () => {
+    const all = blocks(view(ready(many(6))))
+    expect(all[0]).toContain('title="Requirement 1: similar works for imaginary clients"')
+    expect(all[1]).toContain('title="Requirement 2: similar works for imaginary clients"')
+    for (const b of all) expect(b).toMatch(/data-requirement-text="short"[^>]*class="[^"]*line-clamp-2/)
+  })
+
+  it('offers "Show requirement" only for wording too long for two lines, outside the header button', () => {
+    expect(view(ready(many(2)))).not.toContain('Show requirement')
+    const long = criterion({ text: `Similar work: ${'three works of Rs 3 Cr each for Govt clients in the last three financial years; '.repeat(3)}` })
+    const b = blocks(view(ready([long])))[0]
+    const more = b.match(/<button type="button" aria-pressed="false" aria-controls="([^"]+)"[^>]*>Show requirement<\/button>/)
+    expect(more).toBeTruthy()
+    // It names the wording it opens, and sits after the header button (never inside it).
+    expect(b).toContain(`id="${more?.[1]}" data-requirement-text="short"`)
+    expect(b.indexOf('Show requirement')).toBeGreaterThan(b.indexOf('</button>'))
   })
 
   it('does not close a block when a save leaves it no longer short', () => {
@@ -787,10 +927,10 @@ describe('saving', () => {
     const html = view(state)
     expect(html).toContain('3 of 3 needed')
     expect(html).toContain('Saved')
-    const picked = html.slice(html.indexOf('Picked for the bid'), html.indexOf('Alternatives ·'))
+    const picked = html.slice(html.indexOf('Picked for the bid'), html.indexOf('data-alternatives'))
     expect(picked).toContain('Influencer drive for Fictional Fest')
     expect(picked).toContain('Social media &amp; digital for Campaign J0000000001')
-    expect(html).toContain('Alternatives · 1')
+    expect(html).toContain('1 alternative<')
   })
 })
 

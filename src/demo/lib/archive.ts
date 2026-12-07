@@ -68,9 +68,19 @@ export const searchKindHint = (kind: ArchiveSearchKind): string =>
 export const withheldLabel = (n: number): string | null =>
   n > 0 ? `${plural(n, 'passage', 'passages')} withheld (pay details)` : null
 
-/** "+3 more places"; null when every place is listed. */
+/** "Also in 3 other places, not listed here"; null when every place is listed. */
 export const moreSourcesLabel = (n: number): string | null =>
-  n > 0 ? `+${fmtCount(n)} more ${n === 1 ? 'place' : 'places'}` : null
+  n > 0 ? `Also in ${fmtCount(n)} other ${n === 1 ? 'place' : 'places'}, not listed here` : null
+
+/**
+ * The line above the results: "7 passages", "No passages", or "Top 20 passages"
+ * when the page came back full (`k` asked for, `k` returned), so the reader
+ * does not take the page size for the number of matches.
+ */
+export function resultCountLabel(count: number, k: number): string {
+  if (count <= 0) return 'No passages'
+  return count >= k && count > 1 ? `Top ${plural(count, 'passage', 'passages')}` : plural(count, 'passage', 'passages')
+}
 
 /** Which of the two searches found the passage. */
 export function matchedBy(hit: Pick<ArchiveHit, 'lexicalRank' | 'vectorRank'>): string | null {
@@ -243,13 +253,25 @@ const PAPERS_TITLE: Record<string, string> = {
 /**
  * Groups a hit's sources by tender (month + folder) or, outside tender folders,
  * by document type. Groups and rows keep the service's order (linked first,
- * then by document type); a row repeated at the same visible location is dropped.
+ * then by document type). A row repeated at the same visible place is dropped:
+ * the same file, in the same folder, on the same pages reads as one line however
+ * many times the passage occurs there. A file of the same name with different
+ * contents keeps its own row, and so does the same file on another page.
  */
 export function groupSources(sources: readonly ArchiveSource[]): SourceGroup[] {
   const groups = new Map<string, SourceGroup>()
   const seen = new Set<string>()
   for (const s of sources) {
-    const dedupe = [s.passageId, s.sha256, s.role, s.category ?? '', s.month ?? '', s.tenderFolder ?? '', s.fileName].join('\u0000')
+    const dedupe = [
+      // Without a content hash two rows are only "the same file" when they are the same passage and link.
+      s.sha256 || `${s.passageId}\u0001${s.url ?? ''}`,
+      s.role,
+      s.category ?? '',
+      s.month ?? '',
+      s.tenderFolder ?? '',
+      s.fileName,
+      pageRangeLabel(s.startPage, s.endPage) ?? '',
+    ].join('\u0000')
     if (seen.has(dedupe)) continue
     seen.add(dedupe)
     const inTender = Boolean(s.month && s.tenderFolder)

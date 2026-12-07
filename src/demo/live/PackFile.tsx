@@ -5,11 +5,14 @@ import { useData } from '../data/useData'
 import { PAGE_H, PAGE_W, usePaneScale } from '../pack/useScale'
 import { Button, Pill } from '../ui/primitives'
 import {
+  afterPageFailure,
+  EDITED_LABEL,
   fileSize,
   jumpBehavior,
   madeLabel,
   ownNotes,
   PAGE_GAP as GAP,
+  PAGE_RETRY_MS,
   pageImageSrc,
   pageImageWidth,
   pagesInView,
@@ -183,7 +186,7 @@ export function PackFileStrip({
               </button>
             )}
             {stale && (
-              <Pill tone="warn" size="xs" title="The pack order, approvals, uploads, drafts, past-work picks or team changed after this file was made">
+              <Pill tone="warn" size="xs" title="The pack order, approvals, uploads, drafts, Word copies, past-work picks or team changed after this file was made">
                 <TriangleAlert size={10} aria-hidden />
                 Changed since this file was made
               </Pill>
@@ -255,6 +258,11 @@ function ManifestList({ rows, current, onGo }: { rows: ManifestRow[]; current: n
             >
               <span className="w-[4.5rem] shrink-0 pt-px font-mono text-[10.5px] text-fg-faint">{pageSpan(r.startPage, r.endPage)}</span>
               <span className={`min-w-0 flex-1 break-words text-[13px] leading-snug ${here ? 'font-semibold text-fg' : 'font-medium text-fg-strong'}`}>{r.title}</span>
+              {r.edited && (
+                <Pill tone="info" size="xs" className="mt-px shrink-0" title="Prints from the copy the team edited">
+                  {EDITED_LABEL}
+                </Pill>
+              )}
             </button>
             {r.children.length > 0 && (
               <ol data-manifest-children className="pb-1">
@@ -272,6 +280,11 @@ function ManifestList({ rows, current, onGo }: { rows: ManifestRow[]; current: n
                       >
                         <span className="w-[4.5rem] shrink-0 pt-px font-mono text-[10px] text-fg-faint">{pageSpan(c.startPage, c.endPage)}</span>
                         <span className={`min-w-0 flex-1 break-words text-xs leading-snug ${on ? 'font-medium' : ''}`}>{c.title}</span>
+                        {c.edited && (
+                          <Pill tone="info" size="xs" className="shrink-0" title="Prints from the copy the team edited">
+                            {EDITED_LABEL}
+                          </Pill>
+                        )}
                       </button>
                     </li>
                   )
@@ -353,6 +366,52 @@ export const PageSlot = memo(function PageSlot({
   )
 })
 
+/**
+ * The page pictures that failed, and how often each was asked for again. A picture that does not
+ * load is asked for once more by itself after a moment; only then does its page offer "Try again".
+ */
+function usePagePictures() {
+  const [failed, setFailed] = useState<ReadonlySet<number>>(() => new Set())
+  const [retries, setRetries] = useState<Record<number, number>>({})
+  // automatic retries so far, per page (a manual "Try again" starts the count over)
+  const auto = useRef(new Map<number, number>())
+  const timers = useRef(new Set<number>())
+  useEffect(() => {
+    const pending = timers.current
+    return () => pending.forEach((t) => window.clearTimeout(t))
+  }, [])
+  const again = useCallback((n: number) => setRetries((r) => ({ ...r, [n]: (r[n] ?? 0) + 1 })), [])
+  const onFail = useCallback(
+    (n: number) => {
+      const tries = auto.current.get(n) ?? 0
+      if (afterPageFailure(tries) === 'failed') {
+        setFailed((prev) => new Set(prev).add(n))
+        return
+      }
+      auto.current.set(n, tries + 1)
+      const t = window.setTimeout(() => {
+        timers.current.delete(t)
+        again(n)
+      }, PAGE_RETRY_MS)
+      timers.current.add(t)
+    },
+    [again],
+  )
+  const onRetry = useCallback(
+    (n: number) => {
+      auto.current.delete(n)
+      setFailed((prev) => {
+        const next = new Set(prev)
+        next.delete(n)
+        return next
+      })
+      again(n)
+    },
+    [again],
+  )
+  return { failed, retries, onFail, onRetry }
+}
+
 const devicePixelRatio = () => (typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : 1)
 
 /** The made file: what is in it (past jobs and the team's people indented under their section) beside its pages. `focusKey` opens at that part. */
@@ -367,8 +426,7 @@ export function PackFilePages({ slug, pdf, focusKey = null }: { slug: string; pd
   // none until the pane has its size (the first settle), so no picture is asked for at a width about to change
   const [loaded, setLoaded] = useState<ReadonlySet<number>>(() => new Set())
   const [current, setCurrent] = useState(1)
-  const [retries, setRetries] = useState<Record<number, number>>({})
-  const [failed, setFailed] = useState<ReadonlySet<number>>(() => new Set())
+  const { failed, retries, onFail, onRetry: retry } = usePagePictures()
   const [anyLoaded, setAnyLoaded] = useState(false)
   const frame = useRef<number | null>(null)
 
@@ -443,15 +501,6 @@ export function PackFilePages({ slug, pdf, focusKey = null }: { slug: string; pd
   }, [focusPage, h])
 
   const onLoad = useCallback(() => setAnyLoaded(true), [])
-  const onFail = useCallback((n: number) => setFailed((prev) => new Set(prev).add(n)), [])
-  const retry = useCallback((n: number) => {
-    setFailed((prev) => {
-      const next = new Set(prev)
-      next.delete(n)
-      return next
-    })
-    setRetries((r) => ({ ...r, [n]: (r[n] ?? 0) + 1 }))
-  }, [])
   const size = fileSize(pdf.bytes)
   const unavailable = picturesUnavailable(failed, anyLoaded ? 1 : 0)
 
@@ -529,31 +578,34 @@ export function PackFilePages({ slug, pdf, focusKey = null }: { slug: string; pd
  */
 export function ItemFilePages({ slug, itemKey, children }: { slug: string; itemKey: string; children: ReactNode }) {
   const file = usePackFile(slug)
+  // The wrapper is always there, so the pane is measured from the first paint, file or not.
   const [ref, scale] = usePaneScale<HTMLDivElement>()
-  const [failed, setFailed] = useState<ReadonlySet<number>>(() => new Set())
-  const [retries, setRetries] = useState<Record<number, number>>({})
-  const onLoad = useCallback(() => {}, [])
-  const onFail = useCallback((n: number) => setFailed((prev) => new Set(prev).add(n)), [])
-  const onRetry = useCallback((n: number) => {
-    setFailed((prev) => {
-      const next = new Set(prev)
-      next.delete(n)
-      return next
-    })
-    setRetries((prev) => ({ ...prev, [n]: (prev[n] ?? 0) + 1 }))
-  }, [])
   const pdf = file.pdf && file.pdf.pages > 0 ? file.pdf : null
   const row = pdf?.manifest.find((r) => r.key === itemKey && r.startPage > 0 && r.endPage >= r.startPage) ?? null
-  if (!pdf || !row) return <>{children}</>
+  return (
+    <div ref={ref} data-item-file-pages={pdf && row ? itemKey : undefined}>
+      {pdf && row ? (
+        // a file made again starts over: no failure of the old file's pictures is carried along
+        <ItemPagesOfFile key={pdf.documentId} slug={slug} pdf={pdf} startPage={row.startPage} endPage={row.endPage} scale={scale} stale={file.stale} />
+      ) : (
+        children
+      )}
+    </div>
+  )
+}
+
+function ItemPagesOfFile({ slug, pdf, startPage, endPage, scale, stale }: { slug: string; pdf: PackPdfInfo; startPage: number; endPage: number; scale: number; stale: boolean }) {
+  const { failed, retries, onFail, onRetry } = usePagePictures()
+  const onLoad = useCallback(() => {}, [])
   const w = Math.round(PAGE_W * scale)
   const h = Math.round(PAGE_H * scale)
   const imageW = pageImageWidth(w, devicePixelRatio())
-  const pages = Array.from({ length: row.endPage - row.startPage + 1 }, (_, i) => row.startPage + i)
+  const pages = Array.from({ length: endPage - startPage + 1 }, (_, i) => startPage + i)
   return (
-    <div ref={ref} data-item-file-pages={itemKey} className="flex flex-col items-center gap-3">
+    <div className="flex flex-col items-center gap-3">
       <p className="self-stretch text-xs text-fg-muted">
-        As printed in the bid pack file · {pages.length === 1 ? `page ${row.startPage}` : `pages ${row.startPage} to ${row.endPage}`} of {pdf.pages}
-        {file.stale ? ' · the pack changed since this file was made' : ''}
+        As printed in the bid pack file · {pages.length === 1 ? `page ${startPage}` : `pages ${startPage} to ${endPage}`} of {pdf.pages}
+        {stale ? ' · the pack changed since this file was made' : ''}
       </p>
       {pages.map((n) => (
         <PageSlot

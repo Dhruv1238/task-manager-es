@@ -167,3 +167,10 @@
   #ti-print-root .tp-page { break-after: page; page-break-after: always; }
   #ti-print-root .tp-break { display: none; }
 }
+
+/* On screen and in print (not in the Word export, which stops reading at "Print:" above): a long
+   bid reference stays on its own line in the running header and footer, cut short with an
+   ellipsis, so it never runs into the page below it. */
+.tp-runner-right { max-width: 62%; margin-left: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tp-footer-right { margin-left: 12px; }
+.tp-footer-left { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

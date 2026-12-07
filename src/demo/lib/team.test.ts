@@ -9,6 +9,7 @@ import {
   ROLES_TARGET,
   TEAM_UNAVAILABLE,
   addRoleBody,
+  askSummary,
   bidLineLabel,
   blockSummary,
   commitTeamChoice,
@@ -26,6 +27,7 @@ import {
   normalizeRole,
   normalizeTeam,
   parseWhole,
+  personLine,
   pinBody,
   readDoc,
   reloadOnDismiss,
@@ -36,6 +38,7 @@ import {
   restoreRoleBody,
   roleChips,
   roleOpenByDefault,
+  roleToCheck,
   sameSpec,
   setCount,
   setDegree,
@@ -46,6 +49,7 @@ import {
   teamOutage,
   teamReducer,
   teamSummary,
+  toCheckLabel,
   yearsLabel,
   type TeamAction,
   type TeamState,
@@ -286,6 +290,24 @@ describe('labels', () => {
     expect(familyLabel('stage_crew')).toBe('Stage crew')
     expect(familyOptions([]).map((f) => f.id)).toContain('engineer_technical')
     expect(familyOptions([{ id: 'team_leader', label: 'Team leader' }])).toEqual([{ id: 'team_leader', label: 'Team leader' }])
+  })
+})
+
+describe('the short forms a closed role shows', () => {
+  it('says what the role asks in one line, in the order of the chips', () => {
+    expect(askSummary({ count: 1, minYears: 10, degree: { level: 'postgraduate', field: 'mass communication', text: '' } })).toBe('1 person · min 10 years · Postgraduate in mass communication')
+    expect(askSummary({ count: 2, minYears: null, degree: null })).toBe('2 people · no minimum years · any degree')
+  })
+  it('counts the points to check across the picked people', () => {
+    const picks = [{ warnings: ['No CV on file', 'Degree not proved'] }, { warnings: [] }, { warnings: ['Years not confirmed'] }] as unknown as TeamRole['picks']
+    expect(roleToCheck({ picks })).toBe(3)
+    expect(roleToCheck({ picks: [] })).toBe(0)
+    expect(toCheckLabel(3)).toBe('3 to check')
+    expect(toCheckLabel(0)).toBe('')
+  })
+  it('puts designation, department and location on one line, leaving out what is not on file', () => {
+    expect(personLine({ designation: 'Senior Manager', department: 'Events', location: 'New Delhi' })).toBe('Senior Manager · Events · New Delhi')
+    expect(personLine({ designation: '', department: '', location: 'Mumbai' })).toBe('Designation not on file · Mumbai')
   })
 })
 

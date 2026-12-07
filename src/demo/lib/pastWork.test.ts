@@ -23,6 +23,7 @@ import {
   fyStart,
   isBlockOpen,
   jobDateLabel,
+  jobYear,
   minValueInRange,
   minValueLabel,
   neededLine,
@@ -50,8 +51,10 @@ import {
   setMinValue,
   setNeedsCertificate,
   setSince,
+  shortValue,
   specBody,
   specChips,
+  specSummary,
   specToWire,
   splitCriteria,
   splitWarnings,
@@ -286,6 +289,34 @@ describe('the filter as chips', () => {
     expect(fyStart(new Date(2026, 11, 6), 3)).toBe('2023-04-01')
     expect(fyStart(new Date(2026, 1, 10), 3)).toBe('2022-04-01')
     expect(fyStart(new Date(2026, 3, 1), 5)).toBe('2021-04-01')
+  })
+})
+
+describe('the short forms a closed card and filter line show', () => {
+  it('says the whole filter in one line, in the order of the chips', () => {
+    expect(specSummary(SPEC)).toBe('Social media & digital · min ₹3 Cr (this service) · since 1 Apr 2023 · Govt / PSU clients · certificate needed')
+    const open: ProofSpec = { ...SPEC, families: [], minValueInr: null, valueScope: 'order', since: null, clientTypes: [], needsCertificate: false }
+    expect(specSummary(open)).toBe('any kind of work · any value · any date · any client · no certificate needed')
+    expect(specSummary({ ...SPEC, families: ['social-media-digital', 'pr'], valueScope: 'order', clientTypes: ['psu'] }, (f) => f.toUpperCase())).toBe(
+      'SOCIAL-MEDIA-DIGITAL, PR · min ₹3 Cr (whole order) · since 1 Apr 2023 · PSU clients · certificate needed',
+    )
+    expect(specSummary({ ...SPEC, since: null, until: '2025-03-31' })).toContain(' · up to 31 Mar 2025 · ')
+  })
+  it('files a job under the year of its order, else of its period', () => {
+    expect(jobYear({ orderDate: '2023-12-11', periodStart: '2024-01-01', periodAsWritten: null })).toBe('2023')
+    expect(jobYear({ orderDate: null, periodStart: '2024-01-01', periodAsWritten: null })).toBe('2024')
+    expect(jobYear({ orderDate: null, periodStart: null, periodAsWritten: '04.12.2021 to 03.12.2023' })).toBe('2021')
+    expect(jobYear({ orderDate: null, periodStart: null, periodAsWritten: 'two years' })).toBeNull()
+    expect(jobYear({ orderDate: 'last winter', periodStart: null, periodAsWritten: null })).toBeNull()
+  })
+  it('shortens a value to the house format, and keeps the service text when it sends no amount', () => {
+    expect(shortValue({ amountInr: 720_000, text: 'Rs 7,20,000 (excl. GST)' })).toBe('₹7.2 L')
+    expect(shortValue({ amountInr: 47_790_000, text: 'Rs 4,77,90,000 (incl. GST)' })).toBe('₹4.78 Cr')
+    expect(shortValue({ amountInr: 85_000, text: 'Rs 85,000' })).toBe('₹85,000')
+    expect(shortValue({ amountInr: null, text: 'Rs 9 lakh (approx.)' })).toBe('Rs 9 lakh (approx.)')
+    // No value to print: nothing, whatever number came with it.
+    expect(shortValue({ amountInr: 5_000_000, text: '' })).toBe('')
+    expect(shortValue({ amountInr: null, text: '' })).toBe('')
   })
 })
 
@@ -552,6 +583,12 @@ describe('failures', () => {
     const text = describeFailure(lost, 'save')
     expect(text.title).toBe('This page cannot tell whether that change was saved')
     expect(text.body).toContain('Reload shows what is saved')
+    // what HIVE said ends as a sentence, so the advice after it does not run on
+    expect(text.body).toBe('Could not reach the HIVE service at http://localhost:8000. Retry sends it again; Reload shows what is saved.')
+    expect(describeFailure({ status: 0, message: 'The connection dropped.' }, 'save').body).toBe(
+      'The connection dropped. Retry sends it again; Reload shows what is saved.',
+    )
+    expect(describeFailure({ status: 0, message: '  ' }, 'save').body).toBe('HIVE gave no answer. Retry sends it again; Reload shows what is saved.')
     expect(describeFailure(lost, 'load').title).toBe('Past work did not load')
   })
 })

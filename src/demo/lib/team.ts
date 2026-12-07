@@ -180,6 +180,23 @@ export function roleChips(r: Pick<TeamRole, 'count' | 'minYears' | 'degree'>): R
   ]
 }
 
+/** What the role asks in one line, for the closed state: "1 person · min 4 years · Graduate", "2 people · no minimum years · any degree". */
+export function askSummary(r: Pick<TeamRole, 'count' | 'minYears' | 'degree'>): string {
+  return roleChips(r)
+    .map((c) => c.label.replace(/^(Min|No minimum|Any)\b/, (m) => m.toLowerCase()))
+    .join(' · ')
+}
+
+/** Points to check across a role's picked people (their warnings): the closed row's amber chip counts them. */
+export const roleToCheck = (r: Pick<TeamRole, 'picks'>): number => r.picks.reduce((n, p) => n + p.warnings.length, 0)
+
+/** "5 to check"; "" when there is nothing to check. */
+export const toCheckLabel = (n: number): string => (n > 0 ? `${n} to check` : '')
+
+/** "Senior Manager · Events · New Delhi"; the parts not on file are left out, a missing designation is said. */
+export const personLine = (p: Pick<TeamPerson, 'designation' | 'department' | 'location'>): string =>
+  [p.designation || 'Designation not on file', p.department, p.location].filter(Boolean).join(' · ')
+
 /** The role as a PUT sends it (every field the reviewer can change); a degree that names neither level nor field is none. */
 export function specOf(r: Pick<TeamRole, 'role' | 'family' | 'count' | 'minYears' | 'degree'>): TeamSpecInput {
   const field = r.degree?.field?.trim() || null

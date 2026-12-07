@@ -32,28 +32,21 @@ function agreementOf(a: string[], b: string[]): Agreement | null {
   return shared ? 'partial' : 'differs'
 }
 
-/** "Haiku" / "Sonnet" / "Opus" from a model id; the service categorises with Haiku unless configured otherwise. */
-function modelFamily(model: string | null | undefined): string {
-  const m = (model ?? '').toLowerCase()
-  if (!m || m.includes('haiku')) return 'Haiku'
-  if (m.includes('sonnet')) return 'Sonnet'
-  if (m.includes('opus')) return 'Opus'
-  return model ?? 'Haiku'
-}
-
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-function Row({ label, note, title, children }: { label: string; note?: string; title?: string; children: ReactNode }) {
+function Row({ label, title, children }: { label: string; title?: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-3">
-      <div className="flex w-24 shrink-0 items-baseline gap-1.5 pt-1 text-xs font-medium text-fg" title={title}>
+      <div className="w-24 shrink-0 pt-1 text-xs font-medium text-fg" title={title}>
         {label}
-        {note && <span className="font-mono text-[10px] font-normal text-fg-faint">{note}</span>}
       </div>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">{children}</div>
     </div>
   )
 }
+
+/** The small text buttons in a row (Why, Edit): quiet, but a full-height target. */
+const QUIET = 'inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-fg-subtle transition hover:bg-fill-2 hover:text-fg'
 
 export function Categories({ slug, value }: { slug: string; value: TenderCategories | null }) {
   const { live, categories: options, patchExtras } = useData()
@@ -134,8 +127,8 @@ export function Categories({ slug, value }: { slug: string; value: TenderCategor
   return (
     <div className="rounded-2xl border border-line bg-card px-4 py-3" data-testid="tender-categories">
       <div className="flex flex-wrap items-center gap-2">
-        <Tags size={14} className="shrink-0 text-brand" />
-        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">Category</span>
+        <Tags size={14} className="shrink-0 text-brand" aria-hidden />
+        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">Categories</span>
         {agreement && (
           <Pill tone={AGREEMENT[agreement].tone} size="xs" dot title={AGREEMENT[agreement].title} className="ml-auto">
             {AGREEMENT[agreement].label}
@@ -144,7 +137,7 @@ export function Categories({ slug, value }: { slug: string; value: TenderCategor
       </div>
 
       <div className="mt-2.5 space-y-2.5">
-        <Row label="Kieth" note={modelFamily(model?.model)} title={modelTitle}>
+        <Row label="Kieth" title={modelTitle}>
           {picks.length > 0 ? (
             <>
               {picks.map((o) => (
@@ -154,14 +147,9 @@ export function Categories({ slug, value }: { slug: string; value: TenderCategor
                 </Pill>
               ))}
               {reasons.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setWhy((v) => !v)}
-                  aria-expanded={why}
-                  className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-fg-subtle transition hover:bg-fill-2 hover:text-fg"
-                >
+                <button type="button" onClick={() => setWhy((v) => !v)} aria-expanded={why} className={QUIET}>
                   Why
-                  <ChevronDown size={12} className={`transition ${why ? 'rotate-180' : ''}`} />
+                  <ChevronDown size={12} className={`transition ${why ? 'rotate-180' : ''}`} aria-hidden />
                 </button>
               )}
               {why && reasons.length > 0 && (
@@ -178,7 +166,7 @@ export function Categories({ slug, value }: { slug: string; value: TenderCategor
             <>
               <span className="text-xs text-fg-subtle">Not categorised yet</span>
               <Button size="sm" variant="secondary" className="h-7" onClick={() => void categorise()} disabled={busy !== null}>
-                {busy === 'categorize' ? <LoaderCircle size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                {busy === 'categorize' ? <LoaderCircle size={13} className="animate-spin" aria-hidden /> : <Sparkles size={13} aria-hidden />}
                 {busy === 'categorize' ? 'Categorising…' : 'Categorise now'}
               </Button>
             </>
@@ -198,11 +186,11 @@ export function Categories({ slug, value }: { slug: string; value: TenderCategor
                       onClick={() => toggle(o.id)}
                       aria-pressed={on}
                       disabled={busy !== null}
-                      className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${
+                      className={`inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition disabled:opacity-50 ${
                         on ? 'border-brand-edge bg-brand-soft text-fg' : 'border-line bg-surface text-fg-muted hover:text-fg'
                       }`}
                     >
-                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${on ? 'bg-brand' : 'bg-fg-faint'}`} />
+                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${on ? 'bg-brand' : 'bg-fg-faint'}`} aria-hidden />
                       <span className="truncate">{o.label}</span>
                     </button>
                   )
@@ -210,13 +198,13 @@ export function Categories({ slug, value }: { slug: string; value: TenderCategor
               </div>
               <div className="flex basis-full flex-wrap items-center gap-1.5 pt-0.5">
                 <Button size="sm" variant="primary" className="h-7" onClick={() => void save()} disabled={busy !== null || !dirty}>
-                  {busy === 'save' && <LoaderCircle size={13} className="animate-spin" />}
-                  {busy === 'save' ? 'Saving…' : draft.length ? 'Save' : 'Save (clear)'}
+                  {busy === 'save' && <LoaderCircle size={13} className="animate-spin" aria-hidden />}
+                  {busy === 'save' ? 'Saving…' : draft.length || !dirty ? 'Save' : 'Remove my input'}
                 </Button>
                 <Button size="sm" variant="ghost" className="h-7" onClick={() => setEditing(false)} disabled={busy !== null}>
                   Cancel
                 </Button>
-                <span className="text-[11px] text-fg-faint">Kept for comparison only. Kieth never sees it.</span>
+                <span className="text-[11px] text-fg-subtle">Kept for comparison only. Kieth never sees it.</span>
               </div>
             </>
           ) : mine.length > 0 ? (
@@ -227,12 +215,8 @@ export function Categories({ slug, value }: { slug: string; value: TenderCategor
                   {o.label}
                 </Pill>
               ))}
-              <button
-                type="button"
-                onClick={startEdit}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-fg-subtle transition hover:bg-fill-2 hover:text-fg"
-              >
-                <Pencil size={11} />
+              <button type="button" onClick={startEdit} className={QUIET}>
+                <Pencil size={11} aria-hidden />
                 Edit
               </button>
             </>
@@ -240,9 +224,9 @@ export function Categories({ slug, value }: { slug: string; value: TenderCategor
             <button
               type="button"
               onClick={startEdit}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-brand transition hover:bg-brand-soft"
+              className="-ml-2 inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-brand transition hover:bg-brand-soft"
             >
-              <Plus size={12} />
+              <Plus size={12} aria-hidden />
               Add your input
             </button>
           )}

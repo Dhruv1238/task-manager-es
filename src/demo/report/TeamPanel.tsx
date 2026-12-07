@@ -16,15 +16,12 @@ import {
   Archive,
   ArrowLeftRight,
   BadgeCheck,
-  BriefcaseBusiness,
   Check,
   ChevronDown,
   ChevronRight,
   ClipboardX,
   ExternalLink,
   FileUser,
-  GraduationCap,
-  History,
   LoaderCircle,
   Lock,
   Pencil,
@@ -58,6 +55,7 @@ import {
   ROLES_TARGET,
   SOURCE_LABEL,
   addRoleBody,
+  askSummary,
   bidLineLabel,
   blockSummary,
   commitTeamChoice,
@@ -72,6 +70,7 @@ import {
   neededLine,
   normalizeTeam,
   parseWhole,
+  personLine,
   pinBody,
   reloadOnDismiss,
   removeBody,
@@ -80,6 +79,7 @@ import {
   restoreBody,
   restoreRoleBody,
   roleChips,
+  roleToCheck,
   sameSpec,
   saveOutcomeUnknown,
   setCount,
@@ -92,6 +92,7 @@ import {
   teamOutage,
   teamReducer,
   teamSummary,
+  toCheckLabel,
   yearsLabel,
   type TeamFailure,
   type TeamOutageKind,
@@ -99,21 +100,29 @@ import {
 } from '../lib/team'
 import type { BlockChoices } from '../lib/pastWork'
 import { packFileStore, usePackFile } from '../live/packFileState'
-import { Button, ClauseChip, Pill } from '../ui/primitives'
-import { EditorButtons, QuietNotice, WarningList } from './PastWorkPanel'
+import { cvEditKey, usePackEdits, type PackEditsApi } from '../live/packEdits'
+import { WordEditControls } from '../live/WordEdit'
+import { Avatar, Button, ClauseChip, Pill } from '../ui/primitives'
+import { CautionLine, EditorButtons, QuietNotice, WarningList } from './PastWorkPanel'
 
 /**
  * Live mode, on the Documents tab beside Past work: for each role the tender asks for (or, when it
  * names none, the team the company usually proposes for this kind of work), the people HIVE picked
- * from the staff records and past bids, with what the role asks (people, minimum years, degree:
- * editable), each person's years and their basis, degree and its proof, the bids they were last
- * proposed in, where their CV comes from and what does not fit, and alternatives to add or swap
- * in. Roles can be added from the family list and removed. Every change is one PUT answered with
- * the whole new listing; one change saves at a time. Logic is in lib/team.ts.
+ * from the staff records and past bids. Roles can be added from the family list and removed. Every
+ * change is one PUT answered with the whole new listing; one change saves at a time. Logic is in
+ * lib/team.ts.
+ *
+ * Short by default, every fact one click away: a role row is the role, who is picked (initials and
+ * name), how many points there are to check (amber) and the count against what is needed. Open, it
+ * says what the role asks in one line ("Change" opens the chips) and shows each person as a facts
+ * grid of one-line facts with the certificates on file as chips; "Why they fit" opens the checks,
+ * every point to check, the last bids and the state of the staff record; the alternatives are
+ * closed. A person's first point to check is always on the card, with a count of the rest.
  *
  * The picked people go into the bid pack's team section (lib/packTeam.ts works out who): the panel
  * says how many, publishes each answer for the Documents tab, and after a change offers "Update the
- * file" when a bid pack file was already made.
+ * file" when a bid pack file was already made. A picked person's CV can go through Word and back
+ * (live/WordEdit.tsx) when the service lists it as editable: the uploaded copy is the CV that prints.
  */
 
 const LABEL = 'text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle'
@@ -123,7 +132,17 @@ const FIELD =
 /** Controls stay focusable while a save runs (aria-disabled), so keyboard focus is not dropped. */
 const WAIT = 'aria-disabled:cursor-wait aria-disabled:opacity-60'
 const CHIP = `inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition ${FOCUS} ${WAIT}`
-const LINK = `inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-brand transition hover:bg-brand-soft ${FOCUS}`
+/** Two sizes in the panel: body for what is read, meta for what is glanced at. Weight carries emphasis. */
+const BODY = 'text-[13px] leading-5'
+const META = 'text-xs leading-5'
+/** The small buttons on a card's first line: the CV link, then Swap and Remove as icons. */
+const CARD_BUTTON = `inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-line bg-fill-2 px-2 text-xs font-medium text-fg-strong transition hover:bg-fill-4 hover:text-fg ${FOCUS}`
+const ICON_BUTTON = `grid h-7 w-7 shrink-0 place-items-center rounded-md border border-line bg-fill-2 text-fg-muted transition hover:bg-fill-4 hover:text-fg ${FOCUS} ${WAIT}`
+/** A disclosure that reads as a quiet link: "Why they fit", "5 alternatives". */
+const DISCLOSE = `-my-1 inline-flex shrink-0 items-center gap-1 rounded py-1 text-xs font-medium text-fg-muted transition hover:text-fg ${FOCUS}`
+/** A certificate on file, as a chip: a link when the original is stored, a dashed outline when it is not. */
+const DOC_CHIP_BASE = 'inline-flex max-w-[15rem] min-w-0 items-center gap-1 rounded-full border px-2 text-[11px] leading-[18px]'
+const DOC_CHIP = `${DOC_CHIP_BASE} border-line bg-surface text-brand transition hover:border-brand-edge ${FOCUS}`
 
 const OUTAGE_ICON: Record<TeamOutageKind, ReactNode> = {
   unsupported: <Users size={16} />,
@@ -171,6 +190,8 @@ export function TeamPanel({ tenderId }: { tenderId: string }) {
     if (roles) packFileStore.note(tenderId, 'team', packTeamSignature(selection))
   }, [tenderId, roles, selection])
   const file = usePackFile(tenderId)
+  // Each picked person's CV as a Word file to edit and upload back (only the CVs the service lists).
+  const cvEdits = usePackEdits(tenderId)
   // A save with no readable answer may or may not be stored: dismissing it re-reads what is saved.
   const dismiss = (target: string) => {
     if (reloadOnDismiss(state, target)) setNonce((n) => n + 1)
@@ -191,6 +212,7 @@ export function TeamPanel({ tenderId }: { tenderId: string }) {
       onRetry={() => setNonce((n) => n + 1)}
       onSave={save}
       onDismiss={dismiss}
+      cvEdits={cvEdits}
       pack={{
         people: selection.members.length,
         toCollect: selection.toCollect.length,
@@ -273,6 +295,7 @@ export function TeamView({
   onSave,
   onDismiss,
   pack,
+  cvEdits,
 }: {
   state: TeamState
   loading: boolean
@@ -284,6 +307,8 @@ export function TeamView({
   onDismiss: (target: string) => void
   /** Live: the bid pack line (how many picked people go in, Update the file); absent, no line. */
   pack?: TeamPackLine
+  /** Live: the Word copies of the picked people's CVs; absent, no Word controls. */
+  cvEdits?: PackEditsApi
 }) {
   const [open, setOpen] = useState(true)
   const bodyId = useId()
@@ -333,10 +358,7 @@ export function TeamView({
       </button>
       <div id={bodyId} hidden={!open} className="border-t border-line-subtle pb-1">
         <div className="flex flex-wrap items-start gap-x-4 gap-y-1.5 px-3.5 pt-3">
-          <p className="min-w-0 flex-1 basis-72 text-xs text-fg-subtle">
-            People and CVs for the roles of this bid, picked from the company's staff records and past bids. Add, remove or swap people,
-            change what a role asks, or add a role; your choices are saved for this tender.
-          </p>
+          <p className="min-w-0 flex-1 basis-72 truncate text-xs text-fg-subtle">People and CVs picked for each role of this bid.</p>
           {roles.length > 1 && (
             <div role="group" aria-label="All roles" className="flex shrink-0 items-center gap-1.5 text-xs">
               <button type="button" onClick={() => allBlocks(true)} className={`rounded font-medium text-brand hover:underline ${FOCUS}`}>
@@ -351,7 +373,11 @@ export function TeamView({
             </div>
           )}
         </div>
-        {listing?.note && <p className="mx-3.5 mt-2 rounded-lg border border-line-subtle bg-fill-1 px-3 py-2 text-xs text-fg-muted">{listing.note}</p>}
+        {listing?.note && (
+          <p className="mx-3.5 mt-2 truncate text-xs text-fg-muted" title={listing.note}>
+            {listing.note}
+          </p>
+        )}
         {pack && listing && roles.length > 0 && <PackLine pack={pack} />}
         {loadError &&
           (outage ? (
@@ -394,6 +420,7 @@ export function TeamView({
                     saveError={state.saveErrors[r.key]}
                     onSave={(body) => onSave(r.key, body)}
                     onDismiss={() => onDismiss(r.key)}
+                    cvEdits={cvEdits}
                   />
                 ))}
               </div>
@@ -498,6 +525,9 @@ function SaveStatus({ saving, saved }: { saving: boolean; saved: boolean }) {
 
 // ── One role ───────────────────────────────────────────────────────────────
 
+/** The picked people a closed role row names before it says "+N". */
+const NAMED_IN_ROW = 2
+
 function RoleBlock({
   blockRef,
   role: r,
@@ -511,6 +541,7 @@ function RoleBlock({
   saveError,
   onSave,
   onDismiss,
+  cvEdits,
 }: {
   blockRef: (el: HTMLElement | null) => void
   role: TeamRole
@@ -526,6 +557,7 @@ function RoleBlock({
   saveError?: { failure: TeamFailure; body: TeamChoiceInput }
   onSave: (body: TeamChoiceInput) => void
   onDismiss: () => void
+  cvEdits?: PackEditsApi
 }) {
   const need = neededLine(r)
   const pinned = new Set(r.pinned)
@@ -535,6 +567,8 @@ function RoleBlock({
     if (!busy) onSave(body)
   }
   const origin = r.added ? 'Added by you' : SOURCE_LABEL[r.source]
+  const toCheck = roleToCheck(r)
+  const unnamed = r.picks.length - NAMED_IN_ROW
 
   return (
     <section
@@ -543,10 +577,10 @@ function RoleBlock({
       aria-label={`Role ${index + 1} of ${total}: ${r.role}`}
       aria-busy={saving}
       data-team-role={open ? 'open' : 'closed'}
-      className="border-t border-line-subtle px-3.5 py-3 first:border-t-0 focus:outline-none"
+      className="border-t border-line-subtle px-3.5 py-2.5 first:border-t-0 focus:outline-none"
     >
-      <div className="flex flex-wrap items-start gap-x-4 gap-y-1.5">
-        {/* The header opens and closes the block; the summary beside it reads the same either way. */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+        {/* The header opens and closes the block; who is picked and the count beside it read the same either way. */}
         <button
           type="button"
           onClick={() => onOpen(!open)}
@@ -562,16 +596,42 @@ function RoleBlock({
             <ChevronRight size={13} />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="flex flex-wrap items-center gap-1.5">
+            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
               <span className="text-[10.5px] font-semibold uppercase tracking-[0.18em] text-brand">{origin}</span>
               <ClauseChip refText={r.clause} />
+              {r.familyLabel.toLowerCase() !== r.role.toLowerCase() && <span className={`min-w-0 truncate text-fg-subtle ${META}`}>{r.familyLabel}</span>}
             </span>
-            <span className={`mt-1 break-words text-sm font-medium leading-snug text-fg ${open ? 'block' : 'line-clamp-2'}`}>{r.role}</span>
-            {r.familyLabel.toLowerCase() !== r.role.toLowerCase() && <span className="mt-0.5 block text-[11px] text-fg-subtle">{r.familyLabel}</span>}
+            <span title={r.role} className={`mt-0.5 line-clamp-2 break-words font-medium text-fg ${BODY}`}>
+              {r.role}
+            </span>
           </span>
         </button>
-        <div className="ml-auto flex shrink-0 flex-col items-end gap-1">
-          <span id={summaryId} data-block-summary className="inline-flex max-w-full">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
+          <SaveStatus saving={saving} saved={saved && !saveError} />
+          {/* Who is picked, by name: in sight with the role closed. */}
+          {r.picks.length > 0 && (
+            <span data-role-people className={`flex min-w-0 items-center gap-x-2.5 text-fg-strong ${META}`}>
+              {r.picks.slice(0, NAMED_IN_ROW).map((p) => (
+                <span key={p.id} className="inline-flex min-w-0 items-center gap-1.5">
+                  <Avatar name={p.name} size={20} />
+                  <span className="max-w-[11rem] truncate" title={p.name}>
+                    {p.name}
+                  </span>
+                </span>
+              ))}
+              {unnamed > 0 && (
+                <span className="shrink-0 text-fg-subtle" title={r.picks.slice(NAMED_IN_ROW).map((p) => p.name).join(', ')}>
+                  +{unnamed}
+                </span>
+              )}
+            </span>
+          )}
+          {toCheck > 0 && (
+            <Pill tone="warn" size="xs" className="shrink-0" title={r.picks.flatMap((p) => p.warnings).join('\n')}>
+              {toCheckLabel(toCheck)}
+            </Pill>
+          )}
+          <span id={summaryId} data-block-summary className="inline-flex max-w-full shrink-0">
             <Pill
               tone={need.failed || need.short ? 'warn' : 'success'}
               dot
@@ -580,7 +640,6 @@ function RoleBlock({
               {blockSummary(r)}
             </Pill>
           </span>
-          <SaveStatus saving={saving} saved={saved && !saveError} />
         </div>
       </div>
 
@@ -592,20 +651,23 @@ function RoleBlock({
       )}
 
       <div id={bodyId} hidden={!open} className="sm:pl-7.5">
-        {r.note && <p className="mt-2 text-xs text-fg-muted">{r.note}</p>}
+        <AskLine role={r} busy={busy} onSpec={(spec) => send(specBody(r, spec))} onReset={() => send(resetSpecBody(r))} />
+        {r.note && (
+          <p className={`mt-1 truncate text-fg-muted ${META}`} title={r.note}>
+            {r.note}
+          </p>
+        )}
 
-        <RoleChips role={r} busy={busy} onSpec={(spec) => send(specBody(r, spec))} onReset={() => send(resetSpecBody(r))} />
-
-        <div className="mt-4">
+        <div className="mt-3">
           <div className={LABEL}>Picked for the bid · {r.picks.length}</div>
           {r.picks.length === 0 ? (
-            <p className="mt-2 text-xs text-fg-subtle">
+            <p className={`mt-1.5 text-fg-subtle ${META}`}>
               {r.alternatives.length
                 ? 'Nobody is picked for this role yet. Add one of the alternatives below, or ease what the role asks.'
                 : 'Nobody in the staff records fits this role. Ease what it asks to see more people.'}
             </p>
           ) : (
-            <ol className="mt-2 space-y-2">
+            <ol className="mt-1.5 space-y-1.5">
               {r.picks.map((p) => (
                 <li key={p.id}>
                   <PersonCard
@@ -615,6 +677,7 @@ function RoleBlock({
                     alternatives={r.alternatives}
                     onRemove={() => send(removeBody(r, p.id))}
                     onSwap={(inId) => send(swapBody(r, p.id, inId))}
+                    cvEdits={cvEdits}
                   />
                 </li>
               ))}
@@ -622,54 +685,121 @@ function RoleBlock({
           )}
         </div>
 
-        <div className="mt-4">
-          <div className={LABEL}>Alternatives · {r.alternatives.length}</div>
-          {r.alternatives.length === 0 ? (
-            <p className="mt-2 text-xs text-fg-subtle">Nobody else in the staff records fits this role.</p>
-          ) : (
-            <ul className="mt-2 overflow-hidden rounded-lg border border-line-subtle">
-              {r.alternatives.map((p) => (
-                <AlternativeRow key={p.id} person={p} busy={busy} onAdd={() => send(pinBody(r, p.id))} />
-              ))}
-            </ul>
-          )}
-        </div>
-
-        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-fg-subtle">
-          {r.removed.length > 0 && (
-            <span className="flex flex-wrap items-center gap-x-2">
-              {r.removed.length === 1 ? '1 person removed by you.' : `${r.removed.length} people removed by you.`}
-              <button
-                type="button"
-                aria-disabled={busy}
-                onClick={() => send(restoreBody(r))}
-                className={`inline-flex items-center gap-1 rounded font-medium text-brand hover:underline ${FOCUS} ${WAIT}`}
-              >
-                <RotateCcw size={11} aria-hidden />
-                Put {r.removed.length === 1 ? 'them' : 'them all'} back
-              </button>
-            </span>
-          )}
-          <button
-            type="button"
-            aria-disabled={busy}
-            onClick={() => send(removeRoleBody(r))}
-            title={r.added ? 'Drops the role you added' : 'Takes the role out of the team; you can put it back from the list below'}
-            aria-label={`Remove the role ${r.role}`}
-            className={`ml-auto inline-flex items-center gap-1 rounded px-1 py-0.5 text-fg-subtle hover:text-tone-danger-fg ${FOCUS} ${WAIT}`}
-          >
-            <X size={12} aria-hidden />
-            Remove this role
-          </button>
+        <div className={`mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-fg-subtle ${META}`}>
+          {/* Nobody picked: the alternatives are the next step, so they start open. */}
+          <Alternatives alternatives={r.alternatives} startOpen={r.picks.length === 0} busy={busy} onAdd={(id) => send(pinBody(r, id))}>
+            {r.removed.length > 0 && (
+              <span className="flex flex-wrap items-center gap-x-2">
+                {r.removed.length === 1 ? '1 person removed by you.' : `${r.removed.length} people removed by you.`}
+                <button
+                  type="button"
+                  aria-disabled={busy}
+                  onClick={() => send(restoreBody(r))}
+                  className={`inline-flex items-center gap-1 rounded font-medium text-brand hover:underline ${FOCUS} ${WAIT}`}
+                >
+                  <RotateCcw size={11} aria-hidden />
+                  Put {r.removed.length === 1 ? 'them' : 'them all'} back
+                </button>
+              </span>
+            )}
+            <button
+              type="button"
+              aria-disabled={busy}
+              onClick={() => send(removeRoleBody(r))}
+              title={r.added ? 'Drops the role you added' : 'Takes the role out of the team; you can put it back from the list below'}
+              aria-label={`Remove the role ${r.role}`}
+              className={`ml-auto inline-flex items-center gap-1 rounded px-1 py-0.5 text-fg-subtle hover:text-tone-danger-fg ${FOCUS} ${WAIT}`}
+            >
+              <X size={12} aria-hidden />
+              Remove this role
+            </button>
+          </Alternatives>
         </div>
       </div>
     </section>
   )
 }
 
-// ── What the role asks, as chips ───────────────────────────────────────────
+/**
+ * The alternatives, closed until asked for: "5 alternatives" opens one line each. `children` sit
+ * on the same line as the toggle (the people removed, "Remove this role").
+ */
+function Alternatives({
+  alternatives,
+  startOpen,
+  busy,
+  onAdd,
+  children,
+}: {
+  alternatives: TeamPerson[]
+  startOpen: boolean
+  busy: boolean
+  onAdd: (personId: string) => void
+  children?: ReactNode
+}) {
+  // The reviewer's own choice wins over the default once made.
+  const [choice, setChoice] = useState<boolean | null>(null)
+  const open = choice ?? startOpen
+  const listId = useId()
+  const n = alternatives.length
+  return (
+    <>
+      {n === 0 ? (
+        <span>Nobody else in the staff records fits this role.</span>
+      ) : (
+        <button type="button" data-alternatives onClick={() => setChoice(!open)} aria-expanded={open} aria-controls={listId} className={DISCLOSE}>
+          <ChevronRight size={12} className={`transition ${open ? 'rotate-90' : ''}`} aria-hidden />
+          {n === 1 ? '1 alternative' : `${n} alternatives`}
+        </button>
+      )}
+      {children}
+      {n > 0 && (
+        <div id={listId} hidden={!open} className="w-full">
+          <ul className="overflow-hidden rounded-lg border border-line-subtle">
+            {alternatives.map((p) => (
+              <AlternativeRow key={p.id} person={p} busy={busy} onAdd={() => onAdd(p.id)} />
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  )
+}
+
+// ── What the role asks: one line, and its chips ────────────────────────────
 
 type Editor = 'count' | 'years' | 'degree'
+
+/** "Asks for …" in one line; "Change" opens the chips that edit it (and the tender's own degree wording). */
+function AskLine(props: { role: TeamRole; busy: boolean; onSpec: (spec: TeamSpecInput) => void; onReset: () => void }) {
+  const r = props.role
+  const [open, setOpen] = useState(false)
+  const chipsId = useId()
+  const summary = askSummary(r)
+  return (
+    <div className="mt-2">
+      <div className={`flex min-w-0 items-center gap-2 ${META}`}>
+        <span className="shrink-0 text-fg-subtle">Asks for</span>
+        <span data-ask-summary className="min-w-0 truncate text-fg-strong" title={summary}>
+          {summary}
+        </span>
+        {r.edited && !r.added && <span className="shrink-0 text-fg-subtle">· edited by you</span>}
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          aria-controls={chipsId}
+          className={`-my-1 shrink-0 rounded py-1 font-medium text-brand hover:underline ${FOCUS}`}
+        >
+          {open ? 'Done' : 'Change'}
+        </button>
+      </div>
+      <div id={chipsId} hidden={!open}>
+        <RoleChips {...props} />
+      </div>
+    </div>
+  )
+}
 
 function RoleChips({ role: r, busy, onSpec, onReset }: { role: TeamRole; busy: boolean; onSpec: (spec: TeamSpecInput) => void; onReset: () => void }) {
   const [editing, setEditing] = useState<Editor | null>(null)
@@ -690,9 +820,8 @@ function RoleChips({ role: r, busy, onSpec, onReset }: { role: TeamRole; busy: b
   }
 
   return (
-    <div className="mt-3">
+    <div className="mt-1.5">
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="What the role asks">
-        <span className={`mr-1 ${LABEL}`}>Asks for</span>
         {roleChips(r).map((chip) => {
           const set = chip.kind === 'count' || chip.set
           return (
@@ -942,16 +1071,10 @@ function RolesFooter({
 
 // ── A picked person ────────────────────────────────────────────────────────
 
-const Dot = () => (
-  <span aria-hidden className="text-fg-faint">
-    ·
-  </span>
-)
-
 /** Green "Meets"; amber "Partly meets" and "Not verified"; red "Does not meet". */
 function MeetsPill({ meets }: { meets: TeamPerson['meets'] }) {
   return (
-    <Pill tone={meets === 'yes' ? 'success' : meets === 'no' ? 'danger' : 'warn'} size="xs" title={MEETS_HINT[meets]}>
+    <Pill tone={meets === 'yes' ? 'success' : meets === 'no' ? 'danger' : 'warn'} size="xs" title={MEETS_HINT[meets]} className="shrink-0">
       {MEETS_LABEL[meets]}
     </Pill>
   )
@@ -962,12 +1085,12 @@ function StaffPills({ person: p }: { person: TeamPerson }) {
   return (
     <>
       {!p.onStaffList && (
-        <Pill tone="warn" size="xs" title="Not confirmed as current staff: check before proposing">
+        <Pill tone="warn" size="xs" title="Not confirmed as current staff: check before proposing" className="shrink-0">
           Not on the staff list
         </Pill>
       )}
       {p.source === 'bids' && (
-        <Pill tone="neutral" size="xs" title="No staff folder: known only from the CVs in past bids">
+        <Pill tone="neutral" size="xs" title="No staff folder: known only from the CVs in past bids" className="shrink-0">
           Known from past bids
         </Pill>
       )}
@@ -975,29 +1098,14 @@ function StaffPills({ person: p }: { person: TeamPerson }) {
   )
 }
 
-/** Designation · department · location; long words wrap. */
-function PersonMeta({ person: p, className = '' }: { person: TeamPerson; className?: string }) {
-  const parts = [p.designation || 'Designation not on file', p.department, p.location].filter(Boolean)
-  return (
-    <div className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-fg-muted ${className}`}>
-      {parts.map((part, i) => (
-        <span key={`${i}:${part}`} className="inline-flex min-w-0 items-center gap-x-1.5">
-          {i > 0 && <Dot />}
-          <span className="min-w-0 break-words">{part}</span>
-        </span>
-      ))}
-    </div>
-  )
-}
-
-/** Why the person fits, as ticks on the card. */
+/** Why the person fits, as ticks. */
 function ReasonTicks({ reasons }: { reasons: string[] }) {
   if (!reasons.length) return null
   return (
-    <ul aria-label="Why they fit" className="mt-2.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11.5px] leading-snug text-fg-muted">
+    <ul aria-label="Why they fit" className="flex flex-wrap gap-x-3 gap-y-0.5 text-fg-muted">
       {reasons.map((r, i) => (
         <li key={`${i}:${r}`} className="flex min-w-0 items-start gap-1 break-words">
-          <Check size={11} className="mt-0.5 shrink-0 text-success-dot" aria-hidden />
+          <Check size={11} className="mt-1 shrink-0 text-success-dot" aria-hidden />
           <span className="min-w-0">{r}</span>
         </li>
       ))}
@@ -1005,21 +1113,37 @@ function ReasonTicks({ reasons }: { reasons: string[] }) {
   )
 }
 
-/** One fact line of a card: an icon, the fact, and what stands behind it. */
-function Fact({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+/** One fact of a person's grid: a quiet label and the fact on one line (cut to fit, whole on hover when `title` is given). */
+function Fact({ label, title, className = '', children }: { label: string; title?: string; className?: string; children: ReactNode }) {
   return (
-    <div className="flex min-w-0 items-start gap-2 text-xs">
-      <span className="mt-px shrink-0 text-fg-subtle">{icon}</span>
-      <div className="min-w-0 flex-1">{children}</div>
+    <div className={`flex min-w-0 items-baseline gap-2 ${className}`}>
+      <dt className="w-[5.5rem] shrink-0 text-fg-subtle">{label}</dt>
+      <dd className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5" title={title}>
+        {children}
+      </dd>
     </div>
   )
 }
 
+/** One row of a card's details: a quiet label and what it holds. */
+function DetailRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <>
+      <dt className="text-fg-subtle">{label}</dt>
+      <dd className="min-w-0">{children}</dd>
+    </>
+  )
+}
+
 /**
- * One picked person: name with Meets, staff-list and "added by you" pills; designation; years with
- * their basis; degree and whether its proof is on file; the bids they were last proposed in; where
- * the CV comes from and the certificates on file (links only to the originals the service sends);
- * why they fit (ticks) and what does not (amber); Remove and Swap.
+ * One picked person. First line: initials, name, the Meets, staff-list and "Added by you" pills;
+ * on the right "CV" (opens the original), Swap and Remove. Then a facts grid, one line each:
+ * designation, years, qualification and its proof, past bids, where the CV comes from; the
+ * certificates on file as chips (links only to the originals the service sends); the first point
+ * to check with a count of the rest; and "Why they fit", which opens the checks, every point to
+ * check, the last bids and the state of the staff record. With `cvEdits`, and when the service
+ * lists this person's CV as editable: "Edit in Word" and "Upload edited copy" beside the CV fact.
+ * `detailsOpen` starts the details open.
  */
 export function PersonCard({
   person: p,
@@ -1028,6 +1152,8 @@ export function PersonCard({
   alternatives,
   onRemove,
   onSwap,
+  cvEdits,
+  detailsOpen = false,
 }: {
   person: TeamPerson
   pinned: boolean
@@ -1035,132 +1161,190 @@ export function PersonCard({
   alternatives: TeamPerson[]
   onRemove: () => void
   onSwap: (personId: string) => void
+  cvEdits?: PackEditsApi
+  detailsOpen?: boolean
 }) {
+  const [open, setOpen] = useState(detailsOpen)
   const [swapping, setSwapping] = useState(false)
   const swapId = useId()
+  const detailId = useId()
   const card = useRef<HTMLElement>(null)
   const cvHref = safeHref(p.cv.url)
   const certificates = p.docs.filter((d) => d.kind !== 'cv')
+  const lastBid = p.history.last[0]
   const closeSwap = () => {
     setSwapping(false)
     card.current?.querySelector<HTMLButtonElement>('[data-swap]')?.focus()
   }
 
   return (
-    <article ref={card} className="min-w-0 rounded-lg border border-line-subtle bg-fill-1 p-3 sm:p-3.5">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <h3 className="min-w-0 break-words text-sm font-semibold leading-snug text-fg">{p.name}</h3>
-        {pinned && (
-          <Pill tone="brandtone" size="xs">
-            Added by you
-          </Pill>
-        )}
-        <MeetsPill meets={p.meets} />
-        <StaffPills person={p} />
+    <article ref={card} data-person className="min-w-0 rounded-lg border border-line-subtle bg-fill-1 px-3 py-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <div data-title-line className="flex min-w-0 flex-1 basis-72 items-center gap-1.5">
+          <Avatar name={p.name} size={22} />
+          <h3 className={`min-w-0 truncate font-semibold text-fg ${BODY}`} title={p.name}>
+            {p.name}
+          </h3>
+          {pinned && (
+            <Pill tone="brandtone" size="xs" className="shrink-0">
+              Added by you
+            </Pill>
+          )}
+          <MeetsPill meets={p.meets} />
+          <StaffPills person={p} />
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {cvHref && (
+            <a
+              href={cvHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`Open the CV of ${p.name}${p.cv.pages ? ` at p. ${p.cv.pages}` : ''}`}
+              aria-label={`Open the CV of ${p.name} (opens in a new tab)`}
+              className={CARD_BUTTON}
+            >
+              <FileUser size={12} aria-hidden />
+              CV
+            </a>
+          )}
+          <button
+            type="button"
+            data-swap
+            aria-disabled={busy || alternatives.length === 0}
+            aria-expanded={swapping}
+            aria-controls={swapping ? swapId : undefined}
+            title={alternatives.length ? 'Swap for an alternative' : 'No alternative to swap in'}
+            onClick={() => !busy && alternatives.length > 0 && setSwapping((v) => !v)}
+            aria-label={`Swap ${p.name}`}
+            className={ICON_BUTTON}
+          >
+            <ArrowLeftRight size={13} aria-hidden />
+          </button>
+          <button
+            type="button"
+            aria-disabled={busy}
+            onClick={() => !busy && onRemove()}
+            aria-label={`Remove ${p.name}`}
+            title="Remove from the picks"
+            className={`${ICON_BUTTON} hover:text-tone-danger-fg`}
+          >
+            <X size={13} aria-hidden />
+          </button>
+        </div>
       </div>
-      <PersonMeta person={p} className="mt-0.5 text-xs" />
 
-      <div className="mt-2.5 grid gap-1.5 sm:grid-cols-2">
-        <Fact icon={<BriefcaseBusiness size={14} aria-hidden />}>
-          <span className={p.years.value == null ? 'text-fg-subtle' : 'font-medium text-fg-strong'}>{yearsLabel(p.years)}</span>
-          {p.years.basis && <span className="text-fg-subtle"> · {p.years.basis}</span>}
+      {/* Two columns where the card is wide enough for them, one where it is not (the card's width, not the window's). */}
+      <dl data-person-facts className={`mt-1.5 grid grid-cols-[repeat(auto-fit,minmax(min(100%,26rem),1fr))] gap-x-6 gap-y-0.5 text-fg-muted ${META}`}>
+        <Fact label="Designation" title={personLine(p)}>
+          <span className="min-w-0 truncate text-fg-strong">{personLine(p)}</span>
         </Fact>
-        <Fact icon={<GraduationCap size={14} aria-hidden />}>
+        <Fact label="Years" title={p.years.basis || undefined}>
+          <span className={`min-w-0 truncate ${p.years.value == null ? 'text-fg-subtle' : ''}`}>
+            <span className={p.years.value == null ? undefined : 'font-medium text-fg-strong'}>{yearsLabel(p.years)}</span>
+            {p.years.basis && <span className="text-fg-subtle"> · {p.years.basis}</span>}
+          </span>
+        </Fact>
+        <Fact label="Qualification" title={p.degree?.text}>
           {p.degree ? (
             <>
-              <span className="break-words text-fg-strong">{p.degree.text}</span>
+              <span className="min-w-0 truncate text-fg-strong">{p.degree.text}</span>
               {p.degree.proofed ? (
-                <span className="ml-1 inline-flex items-center gap-0.5 text-tone-success-fg">
+                <span className="inline-flex shrink-0 items-center gap-0.5 text-tone-success-fg">
                   <BadgeCheck size={12} aria-hidden />
                   proof on file
                 </span>
               ) : (
-                <span className="text-fg-subtle"> · no proof on file</span>
+                <span className="shrink-0 text-tone-warn-fg">no proof on file</span>
               )}
             </>
           ) : (
-            <span className="text-fg-subtle">Degree not on file</span>
+            <span className="text-tone-warn-fg">Degree not on file</span>
           )}
         </Fact>
-        <Fact icon={<FileUser size={14} aria-hidden />}>
-          <span className={p.cv.source === 'none' ? 'font-medium text-tone-warn-fg' : 'text-fg-strong'} title={CV_HINT[p.cv.source]}>
+        <Fact label="Past bids" title={lastBid ? bidLineLabel(lastBid) : undefined}>
+          <span className="min-w-0 truncate">
+            <span className="text-fg-strong">{historyLabel(p.history.count)}</span>
+            {lastBid && <span className="text-fg-subtle"> · last as {lastBid.role || 'a team member'}</span>}
+          </span>
+        </Fact>
+        <Fact label="CV">
+          <span className={`shrink-0 ${p.cv.source === 'none' ? 'font-medium text-tone-warn-fg' : 'text-fg-strong'}`} title={CV_HINT[p.cv.source]}>
             {CV_LABEL[p.cv.source]}
           </span>
-          {cvHref && (
-            <a href={cvHref} target="_blank" rel="noopener noreferrer" aria-label={`Open the CV of ${p.name} (opens in a new tab)`} className={`ml-1 ${LINK}`}>
-              Open{p.cv.pages ? ` p. ${p.cv.pages}` : ''}
-              <ExternalLink size={11} aria-hidden />
-            </a>
-          )}
+          {cvHref && p.cv.pages && <span className="shrink-0 text-fg-subtle">p. {p.cv.pages}</span>}
+          {cvEdits && <WordEditControls api={cvEdits} itemKey={cvEditKey(p.id)} title={`the CV of ${p.name}`} layout="row" />}
         </Fact>
-        <Fact icon={<History size={14} aria-hidden />}>
-          <span className="text-fg-strong">{historyLabel(p.history.count)}</span>
-          {p.history.last.length > 0 && (
-            <ul aria-label="Last bids proposed in" className="mt-0.5 space-y-0.5 text-[11.5px] text-fg-muted">
-              {p.history.last.map((b, i) => (
-                <li key={`${i}:${b.tender}`} className="break-words">
-                  {bidLineLabel(b)}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Fact>
-      </div>
-
-      {certificates.length > 0 && (
-        <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-          <span className="text-fg-subtle">On file:</span>
-          {certificates.map((d, i) => {
-            const href = safeHref(d.url)
-            const name = d.title || docKindLabel(d.kind)
-            return href ? (
-              <a key={`${i}:${name}`} href={href} target="_blank" rel="noopener noreferrer" title={name} aria-label={`Open ${name} (opens in a new tab)`} className={LINK}>
-                <span className="max-w-[16rem] truncate">{name}</span>
-                <ExternalLink size={11} aria-hidden />
-              </a>
-            ) : (
-              <span key={`${i}:${name}`} className="text-fg-muted" title="The original has not been uploaded">
-                {name} <span className="text-fg-faint">(not stored)</span>
-              </span>
-            )
-          })}
-        </div>
-      )}
-
-      <ReasonTicks reasons={p.reasons} />
-      <WarningList warnings={p.warnings} className="mt-1.5" />
-
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {p.confidence && (
-          <span className="text-[11px] text-fg-faint" title={CONFIDENCE_HINT}>
-            {CONFIDENCE_LABEL[p.confidence]}
-          </span>
+        {certificates.length > 0 && (
+          <Fact label="Enclosures" className="col-span-full">
+            {certificates.map((d, i) => {
+              const href = safeHref(d.url)
+              const name = d.title || docKindLabel(d.kind)
+              return href ? (
+                <a key={`${i}:${name}`} href={href} target="_blank" rel="noopener noreferrer" title={name} aria-label={`Open ${name} (opens in a new tab)`} className={DOC_CHIP}>
+                  <span className="min-w-0 truncate">{name}</span>
+                  <ExternalLink size={10} className="shrink-0" aria-hidden />
+                </a>
+              ) : (
+                <span key={`${i}:${name}`} className={`${DOC_CHIP_BASE} border-dashed text-fg-muted`} title={`${name}: the original has not been uploaded`}>
+                  <span className="min-w-0 truncate">
+                    {name} <span className="text-fg-faint">(not stored)</span>
+                  </span>
+                </span>
+              )
+            })}
+          </Fact>
         )}
-        <div className="ml-auto flex items-center gap-1.5">
-          <Button size="sm" variant="ghost" aria-disabled={busy} onClick={() => !busy && onRemove()} aria-label={`Remove ${p.name}`} className={WAIT}>
-            <X size={13} aria-hidden />
-            Remove
-          </Button>
-          <Button
-            data-swap
-            size="sm"
-            variant="secondary"
-            aria-disabled={busy || alternatives.length === 0}
-            aria-expanded={swapping}
-            aria-controls={swapping ? swapId : undefined}
-            title={alternatives.length ? undefined : 'No alternative to swap in'}
-            onClick={() => !busy && alternatives.length > 0 && setSwapping((v) => !v)}
-            aria-label={`Swap ${p.name}`}
-            className={WAIT}
-          >
-            <ArrowLeftRight size={13} aria-hidden />
-            Swap
-          </Button>
-        </div>
+      </dl>
+
+      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-0.5">
+        <CautionLine warnings={p.warnings} expanded={open} controls={detailId} onMore={() => setOpen(true)} />
+        <button type="button" data-why onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={detailId} className={`ml-auto ${DISCLOSE}`}>
+          Why they fit
+          <ChevronDown size={12} className={`transition ${open ? 'rotate-180' : ''}`} aria-hidden />
+        </button>
       </div>
+
+      <div id={detailId} hidden={!open} data-person-details>
+        <dl className={`mt-2 grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 border-t border-line-subtle pt-2 ${META}`}>
+          {p.reasons.length > 0 && (
+            <DetailRow label="Checks">
+              <ReasonTicks reasons={p.reasons} />
+            </DetailRow>
+          )}
+          {p.warnings.length > 0 && (
+            <DetailRow label="To check">
+              <WarningList warnings={p.warnings} />
+            </DetailRow>
+          )}
+          {p.history.last.length > 0 && (
+            <DetailRow label="Last bids">
+              <ul aria-label="Last bids proposed in" className="space-y-0.5 text-fg-muted">
+                {p.history.last.map((b, i) => (
+                  <li key={`${i}:${b.tender}`} className="break-words">
+                    {bidLineLabel(b)}
+                  </li>
+                ))}
+              </ul>
+            </DetailRow>
+          )}
+          {p.confidence && CONFIDENCE_LABEL[p.confidence] && (
+            <DetailRow label="Staff record">
+              <span className="text-fg-muted" title={CONFIDENCE_HINT}>
+                {CONFIDENCE_LABEL[p.confidence]}
+              </span>
+            </DetailRow>
+          )}
+        </dl>
+      </div>
+
       {swapping && (
         <div id={swapId} role="group" aria-label={`Swap ${p.name} for`} onKeyDown={(e) => onEscape(e, closeSwap)} className="mt-2 rounded-lg border border-line bg-card p-1.5">
-          <div className="px-1.5 pb-1 pt-0.5 text-[11px] text-fg-subtle">Put one of the alternatives in their place; the other picks stay</div>
+          <div className={`flex items-center gap-2 px-1.5 text-fg-subtle ${META}`}>
+            <span className="min-w-0 flex-1 truncate">Pick the person to put in their place</span>
+            <button type="button" onClick={closeSwap} className={`-my-1 rounded py-1 font-medium text-brand hover:underline ${FOCUS}`}>
+              Cancel
+            </button>
+          </div>
           <ul>
             {alternatives.map((a, i) => (
               <li key={a.id}>
@@ -1171,83 +1355,86 @@ export function PersonCard({
                     setSwapping(false)
                     onSwap(a.id)
                   }}
-                  className={`flex w-full min-w-0 items-start gap-3 rounded-md px-1.5 py-1.5 text-left transition hover:bg-fill-2 ${FOCUS}`}
+                  className={`flex w-full min-w-0 flex-wrap items-center gap-x-3 rounded-md px-1.5 py-1 text-left transition hover:bg-fill-2 ${FOCUS}`}
                 >
-                  <span className="min-w-0 flex-1">
-                    <span className="block break-words text-xs font-medium text-fg">{a.name}</span>
-                    <PersonMeta person={a} className="text-[11px]" />
+                  <span className="flex min-w-0 flex-1 basis-56 items-center gap-1.5">
+                    <span className={`min-w-0 truncate font-medium text-fg ${BODY}`}>{a.name}</span>
+                    <MeetsPill meets={a.meets} />
                   </span>
-                  <span className="shrink-0 text-[11px] text-fg-muted">{MEETS_LABEL[a.meets]}</span>
+                  <PersonFacts person={a} />
                 </button>
               </li>
             ))}
           </ul>
-          <div className="px-1.5 pt-1">
-            <Button size="sm" variant="ghost" onClick={closeSwap}>
-              Cancel
-            </Button>
-          </div>
         </div>
       )}
     </article>
   )
 }
 
+/** Designation · years · CV as three quiet facts in fixed columns, so they line up down a list of alternatives. */
+function PersonFacts({ person: p }: { person: TeamPerson }) {
+  return (
+    <span data-person-line className={`flex min-w-0 shrink-0 items-baseline gap-x-3 text-fg-muted ${META}`}>
+      <span className="w-48 min-w-0 truncate" title={personLine(p)}>
+        {p.designation || 'Designation not on file'}
+      </span>
+      <span className={`w-[5.5rem] shrink-0 truncate tabular-nums ${p.years.value == null ? 'text-fg-subtle' : ''}`} title={p.years.basis || undefined}>
+        {yearsLabel(p.years)}
+      </span>
+      <span className={`w-[7.25rem] shrink-0 truncate ${p.cv.source === 'none' ? 'text-tone-warn-fg' : ''}`} title={CV_HINT[p.cv.source]}>
+        {CV_LABEL[p.cv.source]}
+      </span>
+    </span>
+  )
+}
+
 /**
- * One alternative: name, staff-list labels, designation, years and CV source, its warnings on
- * demand, and Add (the person joins the role's picks).
+ * One alternative, on one line: name and its Meets and staff-list pills, the warnings as a count
+ * that opens them, designation · years · CV, and Add (the person joins the role's picks).
  */
 export function AlternativeRow({ person: p, busy, onAdd }: { person: TeamPerson; busy: boolean; onAdd: () => void }) {
   const [open, setOpen] = useState(false)
   const listId = useId()
   const n = p.warnings.length
   return (
-    <li className="flex flex-wrap items-start gap-x-3 gap-y-1.5 border-t border-line-subtle px-3 py-2.5 first:border-t-0">
-      <div className="min-w-0 flex-1 basis-64">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="min-w-0 break-words text-[13px] font-medium text-fg-strong">{p.name}</span>
+    <li className="border-t border-line-subtle px-3 py-1 leading-normal first:border-t-0">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
+        <div data-title-line className="flex min-w-0 flex-1 basis-64 items-center gap-1.5">
+          <span className={`min-w-0 truncate font-medium text-fg-strong ${BODY}`} title={p.history.count > 0 ? `${p.name} · ${historyLabel(p.history.count)}` : p.name}>
+            {p.name}
+          </span>
           <MeetsPill meets={p.meets} />
           <StaffPills person={p} />
-        </div>
-        <PersonMeta person={p} className="mt-0.5 text-[11px]" />
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-fg-subtle">
-          <span>{yearsLabel(p.years)}</span>
-          <Dot />
-          <span className={p.cv.source === 'none' ? 'text-tone-warn-fg' : undefined}>{CV_LABEL[p.cv.source]}</span>
-          {p.history.count > 0 && (
-            <>
-              <Dot />
-              <span>{historyLabel(p.history.count)}</span>
-            </>
+          {n > 0 && (
+            <button
+              type="button"
+              onClick={() => setOpen((v) => !v)}
+              aria-expanded={open}
+              aria-controls={open ? listId : undefined}
+              title={p.warnings.join('\n')}
+              className={`-my-1 inline-flex shrink-0 items-center gap-1 rounded py-1 text-tone-warn-fg hover:underline ${META} ${FOCUS}`}
+            >
+              <TriangleAlert size={11} aria-hidden />
+              {n === 1 ? '1 warning' : `${n} warnings`}
+            </button>
           )}
         </div>
-        {n > 0 && (
-          <button
-            type="button"
-            onClick={() => setOpen((v) => !v)}
-            aria-expanded={open}
-            aria-controls={open ? listId : undefined}
-            className={`mt-1 inline-flex items-center gap-1 rounded text-[11px] text-tone-warn-fg hover:underline ${FOCUS}`}
-          >
-            <TriangleAlert size={11} aria-hidden />
-            {n === 1 ? '1 warning' : `${n} warnings`}
-            <ChevronDown size={11} className={`transition ${open ? 'rotate-180' : ''}`} aria-hidden />
-          </button>
-        )}
-        {open && <WarningList warnings={p.warnings} id={listId} className="mt-1" />}
+        <PersonFacts person={p} />
+        <Button
+          size="sm"
+          variant="secondary"
+          aria-disabled={busy}
+          onClick={() => !busy && onAdd()}
+          aria-label={`Add ${p.name}`}
+          title="Add to the picks for this role"
+          className={`ml-auto shrink-0 ${WAIT}`}
+        >
+          <Plus size={13} aria-hidden />
+          Add
+        </Button>
       </div>
-      <Button
-        size="sm"
-        variant="secondary"
-        aria-disabled={busy}
-        onClick={() => !busy && onAdd()}
-        aria-label={`Add ${p.name}`}
-        title="Add to the picks for this role"
-        className={`shrink-0 ${WAIT}`}
-      >
-        <Plus size={13} aria-hidden />
-        Add
-      </Button>
+      {open && <WarningList warnings={p.warnings} id={listId} className="mb-1 mt-1" />}
     </li>
   )
 }

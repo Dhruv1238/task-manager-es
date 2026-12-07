@@ -23,15 +23,15 @@ import {
   type ProofValueScope,
 } from '../api/types'
 import { plural, transientFromError } from './archive'
-import { fmtDate } from './format'
+import { fmtDate, fmtInr } from './format'
 
 /**
  * Pure logic behind the live "Past work" panel (report/PastWorkPanel.tsx):
  * labels, the filter shown as chips and the edits made through them, the PUT
  * bodies for add / remove / swap, warning grouping, failure wording, defensive
  * reads of the service's answers and the panel's state reducer. No React, no
- * fetches. Money is never formatted from a pick's numbers: the service sends
- * the text to print in `value.text`.
+ * fetches. The value to print is the service's own text (`value.text`); only
+ * the short figure on a card (`shortValue`) is the amount in the house format.
  */
 
 // ── Labels ─────────────────────────────────────────────────────────────────
@@ -167,6 +167,22 @@ export function valueCaption(v: Pick<ProofPrintValue, 'scope' | 'compositeNote'>
   const what = v.scope === 'service' ? 'value of this service' : 'order value'
   const note = v.compositeNote?.trim()
   return note ? `${what}, ${note}` : what
+}
+
+/** The year a job is filed under on its card: the order's, else its period's first; null when neither is known. */
+export function jobYear(job: Pick<PastJob, 'orderDate' | 'periodStart' | 'periodAsWritten'>): string | null {
+  const iso = /^(\d{4})-\d{2}/.exec(job.orderDate ?? '') ?? /^(\d{4})-\d{2}/.exec(job.periodStart ?? '')
+  if (iso) return iso[1]
+  return /\b(?:19|20)\d{2}\b/.exec(job.periodAsWritten ?? '')?.[0] ?? null
+}
+
+/**
+ * The value on a card, short: the amount in the house format ("₹7.2 L"), or the service's own text
+ * when it sends no amount; "" when there is no value. The text as printed stays one click away.
+ */
+export function shortValue(v: Pick<ProofPrintValue, 'amountInr' | 'text'>): string {
+  if (!v.text) return ''
+  return v.amountInr != null && v.amountInr > 0 ? fmtInr(v.amountInr) : v.text
 }
 
 /** Warnings that belong on the certificate line, and the rest for the warning list. */
@@ -368,6 +384,21 @@ export const specBody = (c: PastWorkCriterion, spec: ProofSpec): PastWorkChoiceI
 
 /** Back to the filter the tender's wording gives. */
 export const resetSpecBody = (c: PastWorkCriterion): PastWorkChoiceInput => ({ pinned: [...c.pinned], removed: [...c.removed], spec: null })
+
+/**
+ * The filter in one line, for the closed state: "Social media & digital · any value · since 1 Apr 2023
+ * · Govt / PSU clients · certificate needed". The chips say the same, one by one.
+ */
+export function specSummary(spec: ProofSpec, labelOf: (family: string) => string = (f) => familyLabel(f)): string {
+  const quiet = (label: string) => label.replace(/^(Any|Since|Up to|Certificate|No certificate)\b/, (m) => m.toLowerCase())
+  const kinds = spec.families.length ? spec.families.map(labelOf).join(', ') : 'any kind of work'
+  const value =
+    spec.minValueInr != null ? `min ${fmtInr(spec.minValueInr)} (${spec.valueScope === 'service' ? 'this service' : 'whole order'})` : 'any value'
+  const rest = specChips(spec, labelOf)
+    .filter((c) => c.kind === 'since' || c.kind === 'clients' || c.kind === 'certificate')
+    .map((c) => quiet(c.label))
+  return [kinds, value, ...rest].join(' · ')
+}
 
 // ── Counts ─────────────────────────────────────────────────────────────────
 
@@ -572,12 +603,15 @@ export const saveOutcomeUnknown = (f: PastWorkFailure): boolean => f.status === 
 
 const NOTHING_SAVED = 'Nothing was saved.'
 
+/** A message as a sentence of its own, so the next one does not run on from it. */
+const sentence = (text: string): string => (/[.!?…]$/.test(text) ? text : `${text}.`)
+
 /** The title and body of an inline error for a failed load or save; `transient` for a busy or slow archive. */
 export function describeFailure(f: PastWorkFailure, action: 'load' | 'save'): { title: string; body: string; transient: boolean } {
   if (action === 'save' && saveOutcomeUnknown(f)) {
     return {
       title: 'This page cannot tell whether that change was saved',
-      body: `${f.message.trim() || 'HIVE gave no answer.'} Retry sends it again; Reload shows what is saved.`,
+      body: `${sentence(f.message.trim() || 'HIVE gave no answer')} Retry sends it again; Reload shows what is saved.`,
       transient: false,
     }
   }

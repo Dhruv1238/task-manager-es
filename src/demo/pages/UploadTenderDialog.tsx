@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type DragEvent, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { FileText, FileUp, LoaderCircle, Sparkles, TriangleAlert, X } from 'lucide-react'
@@ -21,16 +21,19 @@ function isSupported(file: File): boolean {
 }
 
 function validate(file: File): string | null {
-  if (!isSupported(file)) return `${file.name}: only PDF, Excel (BoQ) and Word files can be analysed.`
+  if (!isSupported(file)) return `${file.name}: only PDF, Excel (BoQ) and Word files can be read.`
   if (file.size > MAX_BYTES) return `${file.name} is ${(file.size / 1024 / 1024).toFixed(1)} MB — the limit is 32 MB.`
   if (file.size === 0) return `${file.name} is empty.`
   return null
 }
 
-const mb = (n: number) => `${(n / 1024 / 1024).toFixed(2)} MB`
+/** "640 KB" / "1.09 MB" — small files would otherwise all read "0.00 MB". */
+const fileSize = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(2)} MB`)
 
 const field =
-  'w-full rounded-lg border border-line bg-fill-1 px-3 py-2 text-sm text-fg placeholder:text-fg-faint focus:border-brand-edge focus:outline-none'
+  'h-9.5 w-full rounded-lg border border-line bg-fill-1 px-3 text-sm text-fg placeholder:text-fg-subtle focus:border-brand-edge focus:outline-none focus:ring-2 focus:ring-brand-ring disabled:opacity-60'
+const fieldLabel = 'mb-1 block text-[11px] font-medium uppercase tracking-wider text-fg-subtle'
+const FOCUSABLE = 'input:not([disabled]), select:not([disabled]), button:not([disabled])'
 
 /**
  * Live mode only: send an RFP to the hive-intel service (POST /api/tenders with
@@ -46,6 +49,9 @@ function Dialog({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate()
   const toast = useToast()
   const titleId = useId()
+  const introId = useId()
+  const formRef = useRef<HTMLFormElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
   const [files, setFiles] = useState<File[]>([])
   const [platform, setPlatform] = useState<SourcePlatform>('cppp')
   const [title, setTitle] = useState('')
@@ -55,9 +61,33 @@ function Dialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [dragging, setDragging] = useState(false)
 
+  // Focus starts on the file picker and goes back to whatever opened the dialog.
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    fileRef.current?.focus()
+    return () => opener?.focus()
+  }, [])
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busy) onClose()
+      if (e.key !== 'Tab' || !formRef.current) return
+      // Tab stays inside the dialog while it is open.
+      const stops = Array.from(formRef.current.querySelectorAll<HTMLElement>(FOCUSABLE))
+      if (!stops.length) return
+      const first = stops[0]
+      const last = stops[stops.length - 1]
+      const at = document.activeElement
+      if (!formRef.current.contains(at)) {
+        e.preventDefault()
+        first.focus()
+      } else if (e.shiftKey && at === first) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && at === last) {
+        e.preventDefault()
+        first.focus()
+      }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
@@ -141,6 +171,8 @@ function Dialog({ onClose }: { onClose: () => void }) {
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-describedby={introId}
+        ref={formRef}
         onSubmit={submit}
         initial={{ opacity: 0, y: 12, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -149,15 +181,15 @@ function Dialog({ onClose }: { onClose: () => void }) {
         className="w-full max-w-lg rounded-3xl border border-line bg-elevated p-6 shadow-xl"
       >
         <div className="flex items-start justify-between gap-4">
-          <div>
-            <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-brand">Live · HIVE service</div>
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-brand">New tender</div>
             <h2 id={titleId} className="mt-1 text-xl font-semibold tracking-tight text-fg">
               Upload an RFP
             </h2>
-            <p className="mt-1 text-sm text-fg-muted">
-              Add everything the buyer published: the RFP, corrigenda, the GeM bid sheet, pre-bid replies, the BoQ
-              spreadsheet. Kieth sorts the files, reads them together, fills the 19-section report, checks eligibility
-              and drafts the plan. A run usually takes 3–6 minutes.
+            <p id={introId} className="mt-1 text-sm text-fg-muted">
+              Add everything the buyer published: the RFP, corrigenda, the GeM bid sheet, pre-bid replies and the BoQ.
+              Kieth reads them together, writes the report, checks eligibility and drafts the plan. It usually takes
+              3–6 minutes.
             </p>
           </div>
           <button
@@ -178,11 +210,14 @@ function Dialog({ onClose }: { onClose: () => void }) {
           }}
           onDragLeave={() => setDragging(false)}
           onDrop={onDrop}
-          className={`mt-5 flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed px-4 py-7 text-center transition ${
-            dragging ? 'border-brand-edge bg-brand-soft' : 'border-line bg-fill-1 hover:border-line-strong hover:bg-fill-2'
+          className={`mt-5 flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed px-4 py-7 text-center transition has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-brand ${
+            busy ? 'pointer-events-none opacity-60' : ''
+          } ${
+            dragging ? 'border-brand-edge bg-brand-soft' : 'border-line-strong bg-fill-1 hover:border-brand-edge hover:bg-fill-2'
           }`}
         >
           <input
+            ref={fileRef}
             type="file"
             multiple
             accept={ACCEPT}
@@ -193,7 +228,7 @@ function Dialog({ onClose }: { onClose: () => void }) {
               e.target.value = ''
             }}
           />
-          <FileUp size={22} className={files.length ? 'text-brand' : 'text-fg-faint'} />
+          <FileUp size={22} className={files.length ? 'text-brand' : 'text-fg-subtle'} aria-hidden />
           <div className="mt-2 text-sm font-medium text-fg">
             {files.length ? 'Drop more files, or click to add' : 'Drop the tender files here, or click to browse'}
           </div>
@@ -201,18 +236,23 @@ function Dialog({ onClose }: { onClose: () => void }) {
         </label>
 
         {files.length > 0 && (
-          <ul className="mt-3 divide-y divide-line rounded-xl border border-line bg-fill-1">
+          <ul
+            aria-label="Files to upload"
+            className="scrollbar-themed mt-3 max-h-44 divide-y divide-line overflow-y-auto rounded-xl border border-line bg-fill-1"
+          >
             {files.map((f) => (
               <li key={`${f.name}:${f.size}`} className="flex items-center gap-2.5 px-3 py-2">
-                <FileText size={15} className="shrink-0 text-brand" />
-                <span className="min-w-0 flex-1 truncate text-sm text-fg">{f.name}</span>
-                <span className="shrink-0 text-xs text-fg-subtle">{mb(f.size)}</span>
+                <FileText size={15} className="shrink-0 text-brand" aria-hidden />
+                <span className="min-w-0 flex-1 truncate text-sm text-fg" title={f.name}>
+                  {f.name}
+                </span>
+                <span className="shrink-0 text-xs text-fg-subtle">{fileSize(f.size)}</span>
                 <button
                   type="button"
                   onClick={() => remove(f.name, f.size)}
                   disabled={busy}
                   aria-label={`Remove ${f.name}`}
-                  className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-fg-subtle transition hover:bg-fill-2 hover:text-fg disabled:opacity-50"
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-fg-subtle transition hover:bg-fill-2 hover:text-fg disabled:opacity-50"
                 >
                   <X size={13} />
                 </button>
@@ -223,7 +263,7 @@ function Dialog({ onClose }: { onClose: () => void }) {
 
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <label className="block">
-            <span className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-fg-subtle">Source</span>
+            <span className={fieldLabel}>Where it was published</span>
             <select
               value={platform}
               onChange={(e) => setPlatform(e.target.value as SourcePlatform)}
@@ -238,22 +278,24 @@ function Dialog({ onClose }: { onClose: () => void }) {
             </select>
           </label>
           <label className="block">
-            <span className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-fg-subtle">Title (optional)</span>
+            <span className={fieldLabel}>
+              Title <span className="normal-case tracking-normal text-fg-subtle">· optional</span>
+            </span>
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               disabled={busy}
-              placeholder="Kieth reads it from the RFP"
+              placeholder="Taken from the RFP"
               className={field}
             />
           </label>
         </div>
-        <div className="mt-1.5 text-[11px] text-fg-faint">{SOURCE_META[platform].description}</div>
+        <div className="mt-1.5 text-[11px] text-fg-subtle">{SOURCE_META[platform].description}</div>
 
         {options.length > 0 && (
           <fieldset className="mt-4" disabled={busy}>
             <legend className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-fg-subtle">
-              Category (your call) <span className="normal-case tracking-normal text-fg-faint">· optional, pick any</span>
+              Your category <span className="normal-case tracking-normal text-fg-subtle">· optional, pick any that fit</span>
             </legend>
             <div className="flex flex-wrap gap-2">
               {options.map((o) => {
@@ -264,8 +306,10 @@ function Dialog({ onClose }: { onClose: () => void }) {
                     type="button"
                     onClick={() => togglePick(o.id)}
                     aria-pressed={on}
-                    className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${
-                      on ? 'border-brand-edge bg-brand-soft text-fg' : 'border-line bg-surface text-fg-muted hover:text-fg'
+                    className={`inline-flex h-8 max-w-full items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition disabled:opacity-50 ${
+                      on
+                        ? 'border-brand-edge bg-brand-soft text-fg'
+                        : 'border-line bg-surface text-fg-muted hover:bg-fill-2 hover:text-fg'
                     }`}
                   >
                     <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${on ? 'bg-brand' : 'bg-fg-faint'}`} />
@@ -274,27 +318,39 @@ function Dialog({ onClose }: { onClose: () => void }) {
                 )
               })}
             </div>
-            <div className="mt-1.5 text-[11px] text-fg-faint">
-              Stored only to compare with Kieth&apos;s own pick later. Kieth never sees it.
+            <div className="mt-1.5 text-[11px] text-fg-subtle">
+              Kieth picks a category on its own, without seeing yours, so you can compare the two later.
             </div>
           </fieldset>
         )}
 
         {error && (
-          <div className="mt-4 flex items-start gap-2 rounded-xl border border-tone-danger-bd bg-tone-danger-bg px-3 py-2.5 text-xs text-tone-danger-fg">
-            <TriangleAlert size={14} className="mt-px shrink-0" />
+          <div
+            role="alert"
+            className="mt-4 flex items-start gap-2 rounded-xl border border-tone-danger-bd bg-tone-danger-bg px-3 py-2.5 text-xs text-tone-danger-fg"
+          >
+            <TriangleAlert size={14} className="mt-px shrink-0" aria-hidden />
             <span className="min-w-0 break-words">{error}</span>
           </div>
         )}
 
-        <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" disabled={!files.length || busy}>
-            {busy ? <LoaderCircle size={15} className="animate-spin" /> : <Sparkles size={15} />}
-            {busy ? 'Uploading…' : files.length > 1 ? `Upload ${files.length} files and analyse` : 'Upload and analyse'}
-          </Button>
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="min-w-0 text-xs text-fg-subtle" aria-live="polite">
+            {busy
+              ? 'Uploading — keep this window open.'
+              : files.length
+                ? `${files.length === 1 ? '1 file' : `${files.length} files`} · ${fileSize(files.reduce((n, f) => n + f.size, 0))}`
+                : 'Add a file to continue.'}
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="ghost" onClick={onClose} disabled={busy}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={!files.length || busy}>
+              {busy ? <LoaderCircle size={15} className="animate-spin" /> : <Sparkles size={15} />}
+              {busy ? 'Uploading…' : files.length > 1 ? `Upload ${files.length} files and analyze` : 'Upload and analyze'}
+            </Button>
+          </div>
         </div>
       </motion.form>
     </motion.div>

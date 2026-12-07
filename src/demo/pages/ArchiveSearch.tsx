@@ -50,6 +50,7 @@ import {
   parseArchiveParams,
   passagePreview,
   plural,
+  resultCountLabel,
   safeHref,
   searchKindHint,
   searchKindLabel,
@@ -113,8 +114,10 @@ const SOURCES_SHOWN = 4
 
 const LABEL = 'text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle'
 const FIELD =
-  'w-full rounded-lg border border-line bg-fill-1 px-3 py-2 text-sm text-fg focus:border-brand-edge focus:outline-none disabled:cursor-not-allowed disabled:text-fg-faint'
+  'w-full rounded-lg border border-line bg-fill-1 px-3 py-2 text-sm text-fg focus:border-brand-edge focus:outline-none focus:ring-2 focus:ring-brand-ring disabled:cursor-not-allowed disabled:text-fg-faint'
 const FOCUS = 'focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring'
+/** Text-only buttons and links: at least 24px tall so they are not a tiny target. */
+const TEXT_BTN = `inline-flex min-h-6 items-center gap-1 rounded-md text-xs font-medium text-brand transition ${FOCUS}`
 
 export default function ArchiveSearch() {
   const { live } = useData()
@@ -358,7 +361,7 @@ function ArchiveLive() {
             <section
               id="archive-filters"
               aria-label="Filters"
-              className={`${filtersOpen ? '' : 'hidden'} lg:sticky lg:top-20 lg:block lg:max-h-[calc(100vh-6rem)] lg:self-start lg:overflow-y-auto scrollbar-themed`}
+              className={`${filtersOpen ? '' : 'hidden'} lg:sticky lg:top-20 lg:block lg:self-start`}
             >
               <FilterPanel
                 filters={view.filters}
@@ -492,16 +495,19 @@ function CheckRow({
   onChange,
   label,
   count,
+  countOf,
   loading,
 }: {
   checked: boolean
   onChange: (on: boolean) => void
   label: string
   count?: number | null
+  /** What the count counts, for its tooltip: ['file', 'files']. */
+  countOf?: readonly [string, string]
   loading?: boolean
 }) {
   return (
-    <label className="flex min-h-8 cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-[13px] transition hover:bg-fill-2 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand-ring">
+    <label className="flex min-h-8 cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-[13px] transition hover:bg-fill-2 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand-ring lg:min-h-7">
       <input type="checkbox" className="sr-only" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span
         aria-hidden
@@ -515,7 +521,9 @@ function CheckRow({
         {label}
       </span>
       {typeof count === 'number' ? (
-        <span className="shrink-0 font-mono text-[11px] text-fg-faint">{fmtCount(count)}</span>
+        <span className="shrink-0 font-mono text-[11px] text-fg-subtle" title={countOf ? plural(count, countOf[0], countOf[1]) : undefined}>
+          {fmtCount(count)}
+        </span>
       ) : loading ? (
         <span className="ti-shimmer h-3 w-8 shrink-0 rounded" aria-hidden />
       ) : null}
@@ -524,6 +532,9 @@ function CheckRow({
 }
 
 const toggled = (ids: string[], id: string, on: boolean) => (on ? [...ids.filter((x) => x !== id), id] : ids.filter((x) => x !== id))
+
+const FILES = ['file', 'files'] as const
+const TENDERS = ['past tender', 'past tenders'] as const
 
 function FilterPanel({
   filters,
@@ -555,27 +566,30 @@ function FilterPanel({
   const active = activeFilterCount(filters)
 
   return (
-    <div className="rounded-2xl border border-line bg-card p-3">
+    // On a wide screen the panel sticks beside the results; when it is taller than the window it scrolls inside its own frame.
+    <div className="scrollbar-themed rounded-2xl border border-line bg-card p-3 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto">
       <div className="flex h-7 items-center justify-between gap-2 px-1">
         <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-fg">
-          <SlidersHorizontal size={14} className="text-brand" />
+          <SlidersHorizontal size={14} className="text-brand" aria-hidden />
           Filters
+          {active > 0 && (
+            <span className="rounded-full bg-brand-soft px-1.5 py-px text-[11px] font-semibold text-brand">
+              {active}
+              <span className="sr-only"> on</span>
+            </span>
+          )}
         </span>
         {active > 0 && (
-          <button
-            type="button"
-            onClick={() => onChange(NO_FILTERS)}
-            className={`rounded-md px-1.5 py-0.5 text-xs font-medium text-brand transition hover:bg-brand-soft ${FOCUS}`}
-          >
+          <button type="button" onClick={() => onChange(NO_FILTERS)} className={`${TEXT_BTN} px-2 hover:bg-brand-soft`}>
             Clear all
           </button>
         )}
       </div>
 
       {failed && (
-        <div className="mt-2 flex items-center gap-2 rounded-lg border border-line-subtle bg-fill-1 px-2.5 py-2 text-[11px] text-fg-subtle">
+        <div className="mt-2 flex items-center gap-2 rounded-lg border border-line-subtle bg-fill-1 py-1 pl-2.5 pr-1 text-xs text-fg-muted">
           <span className="min-w-0 flex-1">Filter options did not load.</span>
-          <button type="button" onClick={onRetry} className={`shrink-0 rounded font-medium text-brand hover:underline ${FOCUS}`}>
+          <button type="button" onClick={onRetry} className={`${TEXT_BTN} shrink-0 px-1.5 hover:bg-brand-soft`}>
             Retry
           </button>
         </div>
@@ -589,6 +603,7 @@ function FilterPanel({
               key={r.id}
               label={r.label}
               count={r.files}
+              countOf={FILES}
               loading={loading}
               checked={filters.roles.includes(r.id)}
               onChange={(on) => onChange({ ...filters, roles: toggled(filters.roles, r.id, on) })}
@@ -597,7 +612,7 @@ function FilterPanel({
         </div>
       </fieldset>
 
-      <div className="ti-hairline my-3" />
+      <div className="ti-hairline my-3 lg:my-2" />
 
       <fieldset className="space-y-2.5 px-1">
         <legend className={LABEL}>Past tender</legend>
@@ -639,11 +654,11 @@ function FilterPanel({
         </label>
       </fieldset>
 
-      <div className="ti-hairline my-3" />
+      <div className="ti-hairline my-3 lg:my-2" />
 
       <fieldset>
         <legend className={`px-1 ${LABEL}`}>Category</legend>
-        <div className="mt-0.5 px-1 text-[11px] text-fg-faint">Kieth's pick for each past tender</div>
+        <div className="mt-0.5 px-1 text-[11px] text-fg-subtle">Kieth's pick for each past tender</div>
         <div className="mt-1.5 space-y-0.5">
           {categories.length === 0 && loading
             ? [0, 1, 2].map((i) => <div key={i} className="ti-shimmer mx-2 my-2 h-4 rounded" aria-hidden />)
@@ -652,6 +667,7 @@ function FilterPanel({
                   key={c.id}
                   label={c.label}
                   count={c.tenders}
+                  countOf={TENDERS}
                   loading={loading}
                   checked={filters.categories.includes(c.id)}
                   onChange={(on) => onChange({ ...filters, categories: toggled(filters.categories, c.id, on) })}
@@ -660,14 +676,14 @@ function FilterPanel({
         </div>
       </fieldset>
 
-      <div className="ti-hairline my-3" />
+      <div className="ti-hairline my-3 lg:my-2" />
 
       <CheckRow
         label="With a stored original only"
         checked={filters.linkedOnly}
         onChange={(on) => onChange({ ...filters, linkedOnly: on })}
       />
-      <div className="px-2 pb-1 pl-8 text-[11px] text-fg-faint">Files you can open from the result</div>
+      <div className="px-2 pb-1 pl-8 text-[11px] text-fg-subtle">Files you can open from the result</div>
     </div>
   )
 }
@@ -727,11 +743,12 @@ export function Results({
     }
     return (
       <div aria-busy="true">
-        <span className="sr-only" role="status">
+        {/* Same height as the count line that replaces it, so the cards below do not jump. */}
+        <div className="flex min-h-6 items-center gap-2 text-sm text-fg-muted" role="status">
+          <LoaderCircle size={14} className="shrink-0 animate-spin text-brand" aria-hidden />
           Searching the archive…
-        </span>
-        <div className="ti-shimmer mb-3 h-5 w-64 max-w-full rounded" />
-        <div className="space-y-3">
+        </div>
+        <div className="mt-3 space-y-3">
           {[0, 1, 2].map((i) => (
             <div key={i} className="ti-shimmer h-40 rounded-2xl" />
           ))}
@@ -746,7 +763,7 @@ export function Results({
     <div aria-busy={searching}>
       <div className="flex min-h-6 flex-wrap items-center gap-x-2.5 gap-y-1.5" role="status" aria-live="polite">
         <span className="text-sm text-fg">
-          <span className="font-semibold">{plural(data.hits.length, 'passage', 'passages')}</span>
+          <span className="font-semibold">{resultCountLabel(data.hits.length, k)}</span>
           <span className="text-fg-muted"> for “{data.query}”</span>
         </span>
         <Pill tone="brandtone" size="xs" title={searchKindHint(data.search)}>
@@ -775,9 +792,11 @@ export function Results({
             <>
               {filtersActive ? 'Try fewer words, or clear the filters.' : 'Try different or fewer words.'}
               {filtersActive && (
-                <button type="button" onClick={onClearFilters} className={`mt-3 block w-full font-medium text-brand hover:underline ${FOCUS}`}>
-                  Clear filters
-                </button>
+                <span className="mt-3 flex justify-center">
+                  <Button size="sm" onClick={onClearFilters}>
+                    Clear filters
+                  </Button>
+                </span>
               )}
             </>
           }
@@ -816,7 +835,7 @@ function Intro({ onExample, wordsOnly }: { onExample: (q: string) => void; words
           ? 'Type the words you expect to find in the document. Right now HIVE matches by words only, and the filters narrow it to a document type, a past tender or a category.'
           : 'Type what you are looking for in your own words. HIVE finds passages that match the meaning as well as the words, and the filters narrow it to a document type, a past tender or a category.'}
       </p>
-      <div className="mt-5 text-[10.5px] font-semibold uppercase tracking-wider text-fg-faint">Try</div>
+      <div className="mt-5 text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">Try</div>
       <div className="mt-2 flex flex-wrap justify-center gap-2">
         {EXAMPLES.map((q) => (
           <button
@@ -847,7 +866,7 @@ export function ResultCard({ hit, query, categoryLabel }: { hit: ArchiveHit; que
       <div className="mt-3 border-t border-line-subtle pt-3">
         <div className="mb-2 flex items-center justify-between gap-2">
           <span className={LABEL}>Found in</span>
-          {how && <span className="text-[11px] text-fg-faint">{how}</span>}
+          {how && <span className="text-[11px] text-fg-subtle">{how}</span>}
         </div>
         {shown.length === 0 ? (
           <div className="text-xs text-fg-subtle">The places this passage sits in are not listed.</div>
@@ -859,20 +878,20 @@ export function ResultCard({ hit, query, categoryLabel }: { hit: ArchiveHit; que
           </div>
         )}
         {(limited.hidden > 0 || more) && (
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
             {limited.hidden > 0 && (
               <button
                 type="button"
                 onClick={() => setAllPlaces((v) => !v)}
                 aria-expanded={allPlaces}
-                className={`rounded font-medium text-brand hover:underline ${FOCUS}`}
+                className={`${TEXT_BTN} hover:underline`}
               >
                 {allPlaces ? 'Show fewer places' : `Show ${limited.hidden} more ${limited.hidden === 1 ? 'place' : 'places'}`}
               </button>
             )}
             {more && (
               <span className="text-fg-subtle" title="The archive holds this passage in more places than it lists here">
-                {more} not listed
+                {more}
               </span>
             )}
           </div>
@@ -924,10 +943,10 @@ function PassageText({ text, query }: { text: string; query: string }) {
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           aria-controls={id}
-          className={`mt-1.5 inline-flex items-center gap-1 rounded text-xs font-medium text-brand hover:underline ${FOCUS}`}
+          className={`${TEXT_BTN} -mb-1 mt-1 hover:underline`}
         >
           {open ? 'Show less' : 'Show full passage'}
-          <ChevronDown size={12} className={`transition ${open ? 'rotate-180' : ''}`} />
+          <ChevronDown size={12} className={`transition ${open ? 'rotate-180' : ''}`} aria-hidden />
         </button>
       )}
     </div>
@@ -943,7 +962,8 @@ function SourceGroupView({ group, categoryLabel }: { group: SourceGroup; categor
         ) : (
           <Building2 size={13} className="shrink-0 text-fg-subtle" aria-hidden />
         )}
-        <span className="min-w-0 max-w-full truncate font-medium text-fg" title={group.title}>
+        {/* The tender (or kind of paper) is the heading of its files, so it outweighs them. */}
+        <span className="min-w-0 max-w-full truncate text-[13px] font-semibold text-fg" title={group.title}>
           {group.title}
         </span>
         {group.month && <span className="shrink-0 text-fg-subtle">· {group.month}</span>}
@@ -966,7 +986,7 @@ function SourceRow({ source: s, showCategory }: { source: ArchiveSource; showCat
   const pages = pageRangeLabel(s.startPage, s.endPage)
   const href = safeHref(s.url)
   return (
-    <li className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-1.5 py-1.5 sm:flex-nowrap">
+    <li className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-1.5 py-1 transition-colors hover:bg-fill-4 sm:flex-nowrap">
       <FileText size={14} className="shrink-0 text-fg-faint" aria-hidden />
       {/* On a narrow screen the name keeps the line and the details wrap under it. */}
       <span className="min-w-0 flex-1 basis-48 truncate text-[13px] text-fg sm:basis-auto" title={s.fileName}>
@@ -988,13 +1008,13 @@ function SourceRow({ source: s, showCategory }: { source: ArchiveSource; showCat
             target="_blank"
             rel="noopener noreferrer"
             aria-label={`Open original: ${s.fileName}${pages ? `, ${pages}` : ''} (opens in a new tab)`}
-            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-brand transition hover:bg-brand-soft ${FOCUS}`}
+            className={`${TEXT_BTN} px-1.5 hover:bg-brand-soft`}
           >
             Open original
             <ExternalLink size={11} aria-hidden />
           </a>
         ) : (
-          <span className="text-[11px] text-fg-faint" title="The original of this file has not been uploaded">
+          <span className="inline-flex min-h-6 items-center px-1.5 text-[11px] text-fg-subtle" title="The original of this file has not been uploaded">
             original not stored
           </span>
         )}

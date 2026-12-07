@@ -24,13 +24,24 @@ import type { FeedItem, TenderBundle } from '../data/types'
 import { useData } from '../data/useData'
 import { type Finding } from '../engine/runScript'
 import { useRun } from '../engine/useRun'
-import { fmtDate } from '../lib/format'
+import { fmtDate, refLabel } from '../lib/format'
 import { useTenderExtras } from '../live/feedback'
 import { useDemoStore } from '../state/store'
 import AiOrb from '../ui/AiOrb'
 import PipelineStepper, { type StepDef } from '../ui/PipelineStepper'
 import TypewriterLog from '../ui/TypewriterLog'
-import { Button, ClauseChip, Countdown, EmptyState, Meter, Pill, SourceBadge, VerdictBadge } from '../ui/primitives'
+import {
+  Button,
+  ButtonLink,
+  ClauseChip,
+  ConfirmButton,
+  Countdown,
+  EmptyState,
+  Meter,
+  Pill,
+  SourceBadge,
+  VerdictBadge,
+} from '../ui/primitives'
 import { verdictTone, PILL } from '../ui/tones'
 import { useToast } from '../ui/useToast'
 import { SectionNav, SectionProvider } from '../ui/sections'
@@ -44,13 +55,14 @@ import PlanTab from '../report/PlanTab'
 import { DEMO_BASE } from '../routes'
 
 const STEPS: StepDef[] = [
-  { id: 'ingest', label: 'Ingest', icon: Radar, hint: 'Pulling the listing + RFP' },
-  { id: 'parse', label: 'Parse', icon: ScanText, hint: 'OCR + layout' },
-  { id: 'extract', label: 'Extract', icon: ListChecks, hint: '19-section report' },
-  { id: 'match', label: 'Match docs', icon: FolderSearch, hint: 'Repository lookup' },
-  { id: 'eligibility', label: 'Eligibility', icon: ShieldCheck, hint: 'Compliance checks' },
-  { id: 'classify', label: 'Classify', icon: Layers, hint: 'Vertical + work types' },
-  { id: 'plan', label: 'Plan', icon: ListTodo, hint: 'Tasks + timeline' },
+  // Short names: seven of these share one row in the run view.
+  { id: 'ingest', label: 'Get tender', icon: Radar, hint: 'Fetching the listing and files' },
+  { id: 'parse', label: 'Read pages', icon: ScanText, hint: 'Reading every page' },
+  { id: 'extract', label: 'Fill report', icon: ListChecks, hint: 'Filling the 19 sections' },
+  { id: 'match', label: 'Find documents', icon: FolderSearch, hint: 'Looking in the vault' },
+  { id: 'eligibility', label: 'Eligibility', icon: ShieldCheck, hint: 'Checking each clause' },
+  { id: 'classify', label: 'Pick vertical', icon: Layers, hint: 'Vertical and work types' },
+  { id: 'plan', label: 'Plan work', icon: ListTodo, hint: 'Tasks and timeline' },
 ]
 
 const TABS = [
@@ -192,35 +204,52 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
   const extras = useTenderExtras(id)
   // Newest first: the verdict this tender had before the latest assessment.
   const previous = live && extras.versions.length > 1 ? extras.versions[1] : undefined
+  // The header carries the verdict only once the report is on screen (the reveal shows it first).
+  const shown = analyzed && view === 'report' ? a : undefined
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
       {/* Header */}
-      <Link to={DEMO_BASE} className="inline-flex items-center gap-1.5 text-xs font-medium text-fg-subtle transition hover:text-fg">
-        <ArrowLeft size={13} />
+      <Link
+        to={DEMO_BASE}
+        className="inline-flex items-center gap-1.5 rounded text-xs font-medium text-fg-subtle transition hover:text-fg"
+      >
+        <ArrowLeft size={13} aria-hidden />
         Command Center
       </Link>
-      <div className="mt-3 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+      <div className="mt-3 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between lg:gap-8">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <SourceBadge source={feed.source} />
-            <span className="font-mono text-xs text-fg-subtle">{feed.referenceNo}</span>
-            <Pill tone="neutral">{feed.category}</Pill>
+          {/* One line of labels: a long reference or category is cut with the full text on hover. */}
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <SourceBadge source={feed.source} className="shrink-0" />
+            {refLabel(feed.referenceNo) && (
+              <span className="min-w-0 max-w-full truncate font-mono text-xs text-fg-subtle sm:max-w-md" title={feed.referenceNo}>
+                {refLabel(feed.referenceNo)}
+              </span>
+            )}
+            {feed.category && (
+              <Pill tone="neutral" className="sm:max-w-md" title={feed.category}>
+                {feed.category}
+              </Pill>
+            )}
+            {shown && (
+              <Pill tone="brandtone" title={`Vertical: ${shown.vertical.name}`}>
+                {shown.vertical.name}
+              </Pill>
+            )}
           </div>
           <h1 className="mt-2 max-w-4xl text-xl font-semibold leading-snug tracking-tight text-fg sm:text-2xl">
             {feed.title}
           </h1>
-          <div className="mt-1 text-sm text-fg-muted">{feed.authority}</div>
+          <div className="mt-1 max-w-4xl text-sm text-fg-muted">{feed.authority}</div>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2 lg:justify-end">
-          <Countdown to={deadline} prefix="Bid closes · " />
-          {deadline && <Pill tone="neutral">{fmtDate(deadline)}</Pill>}
-          {analyzed && view === 'report' && a && (
-            <>
-              <Pill tone="brandtone">{a.vertical.name}</Pill>
-              <VerdictBadge verdict={a.verdict} size="lg" />
-            </>
-          )}
+        {/* Verdict first, deadline under it: the two facts the page is opened for. */}
+        <div className="flex shrink-0 flex-wrap items-center gap-2 lg:max-w-xs lg:flex-col lg:items-end">
+          {shown && <VerdictBadge verdict={shown.verdict} size="lg" />}
+          <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+            <Countdown to={deadline} prefix="Bid closes · " />
+            {deadline && <Pill tone="neutral">{fmtDate(deadline)}</Pill>}
+          </div>
         </div>
       </div>
 
@@ -235,7 +264,7 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
           >
             <div className="grid gap-6 rounded-3xl border border-line bg-card p-6 sm:p-8 lg:grid-cols-[auto_1fr]">
               <AiOrb size={132} />
-              <div>
+              <div className="min-w-0">
                 <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-brand">Ready to analyze</div>
                 <h2 className="mt-1 text-2xl font-semibold tracking-tight text-fg">
                   {pages
@@ -243,29 +272,31 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
                     : 'Kieth will read the RFP and come back with a decision.'}
                 </h2>
                 <p className="mt-2 max-w-2xl text-sm text-fg-muted">
-                  The run fills the 19-section Tender Command Center report, attaches every document the
-                  repository already holds, checks each eligibility clause against the company profile, routes
-                  the tender to a vertical and drafts the work plan back from the deadline.
+                  You get the full 19-section tender report, the documents already in the vault matched to the
+                  checklist, every eligibility clause checked against the company profile, the vertical that
+                  should take it, and a work plan counted back from the deadline.
                 </p>
-                <ol className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <ol className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4" aria-label="What Kieth does, in order">
                   {STEPS.map((s, i) => (
-                    <li key={s.id} className="flex items-center gap-2 rounded-lg border border-line-subtle bg-fill-1 px-2.5 py-2 text-xs text-fg-muted">
-                      <span className="grid h-5 w-5 place-items-center rounded-full bg-fill-3 font-mono text-[10px] text-fg-subtle">
+                    <li key={s.id} className="flex min-w-0 items-center gap-2 rounded-lg border border-line-subtle bg-fill-1 px-2.5 py-2 text-xs text-fg-muted">
+                      <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-fill-3 font-mono text-[10px] text-fg-subtle" aria-hidden>
                         {i + 1}
                       </span>
-                      {s.label}
+                      <span className="min-w-0 truncate" title={s.label}>
+                        {s.label}
+                      </span>
                     </li>
                   ))}
                 </ol>
-                <div className="mt-6 flex flex-wrap gap-2">
+                <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-2">
                   <Button variant="primary" size="lg" onClick={begin} disabled={run.starting}>
-                    <Play size={16} />
-                    {live ? 'Run Kieth' : 'Start analysis'}
+                    <Play size={16} aria-hidden />
+                    {run.starting ? 'Starting…' : live ? 'Run Kieth' : 'Start analysis'}
                   </Button>
-                  <span className="self-center text-xs text-fg-faint">
+                  <span className="text-xs text-fg-subtle">
                     {live
-                      ? 'A live run on the HIVE service · usually 3–6 minutes'
-                      : '≈ 25 seconds at 1× · change speed in the top bar'}
+                      ? 'Usually takes 3–6 minutes. You can leave this page and come back.'
+                      : 'About 25 seconds at 1× · change the speed in the top bar'}
                   </span>
                 </div>
               </div>
@@ -287,33 +318,48 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
               }
             />
             <div className="mt-3 flex items-center gap-3">
-              <Meter value={run.state.progress} className="flex-1" />
-              <span className="w-10 text-right font-mono text-xs text-fg-subtle">{Math.round(run.state.progress * 100)}%</span>
+              <Meter value={run.state.progress} className="flex-1" label="Analysis progress" />
+              <span className="w-10 shrink-0 text-right font-mono text-xs text-fg-subtle">{Math.round(run.state.progress * 100)}%</span>
               {run.canSkip ? (
                 <Button size="sm" variant="ghost" onClick={run.skip} disabled={!running}>
-                  <SkipForward size={13} />
+                  <SkipForward size={13} aria-hidden />
                   Skip to report
                 </Button>
               ) : (
-                <Pill tone={run.error ? 'danger' : running ? 'brandtone' : 'neutral'} dot>
-                  {run.error
-                    ? 'Run failed'
-                    : running
-                      ? reassessing
-                        ? 'Re-assessment'
-                        : 'Live run'
-                      : run.state.phase === 'done'
-                        ? 'Run complete'
-                        : 'No run yet'}
-                </Pill>
+                <>
+                  <Pill tone={run.error ? 'danger' : running ? 'brandtone' : 'neutral'} dot className="shrink-0">
+                    {run.error
+                      ? 'Run failed'
+                      : running
+                        ? reassessing
+                          ? 'Re-assessing'
+                          : 'Running'
+                        : run.state.phase === 'done'
+                          ? 'Run finished'
+                          : 'No run yet'}
+                  </Pill>
+                  {/* Looking back at a finished run: the way back to the report is right here. */}
+                  {!running && !run.error && bundle && a && (
+                    <Button size="sm" variant="secondary" onClick={() => setView('report')}>
+                      Back to the report
+                      <ArrowRight size={13} aria-hidden />
+                    </Button>
+                  )}
+                </>
               )}
             </div>
             {run.error && (
-              <div className="mt-4 flex flex-wrap items-start gap-3 rounded-2xl border border-tone-danger-bd bg-tone-danger-bg p-4">
-                <TriangleAlert size={18} className="mt-0.5 shrink-0 text-tone-danger-fg" />
-                <div className="min-w-0 flex-1">
+              <div
+                role="alert"
+                className="mt-4 flex flex-wrap items-start gap-3 rounded-2xl border border-tone-danger-bd bg-tone-danger-bg p-4"
+              >
+                <TriangleAlert size={18} className="mt-0.5 shrink-0 text-tone-danger-fg" aria-hidden />
+                <div className="min-w-0 flex-1 basis-64">
                   <div className="text-sm font-semibold text-tone-danger-fg">Kieth could not finish this run</div>
-                  <div className="mt-1 break-words font-mono text-xs text-tone-danger-fg/90">{run.error}</div>
+                  <div className="mt-0.5 text-xs text-tone-danger-fg">
+                    {bundle ? 'The last report is unchanged. Run it again, or keep working from the last report.' : 'Nothing was saved. Run it again.'}
+                  </div>
+                  <div className="mt-1.5 break-words font-mono text-[11px] text-tone-danger-fg/80">{run.error}</div>
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-2">
                   {bundle && (
@@ -322,8 +368,8 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
                     </Button>
                   )}
                   <Button size="sm" variant="primary" onClick={rerun} disabled={run.starting}>
-                    <RotateCcw size={13} />
-                    Run again
+                    <RotateCcw size={13} aria-hidden />
+                    {run.starting ? 'Starting…' : 'Run again'}
                   </Button>
                 </div>
               </div>
@@ -333,14 +379,14 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
                 <div className="mb-3 flex items-center gap-3">
                   <AiOrb size={48} working={running} />
                   {reassessing ? (
-                    <div className="text-sm text-fg-muted">
+                    <div className="min-w-0 text-sm text-fg-muted">
                       <span className="font-medium text-fg">
                         {run.error ? 'Kieth stopped' : running ? 'Re-assessing with your answers' : 'Re-assessed with your answers'}
                       </span>{' '}
                       — answers, attached documents and company facts against the last report
                     </div>
                   ) : (
-                    <div className="text-sm text-fg-muted">
+                    <div className="min-w-0 break-words text-sm text-fg-muted">
                       <span className="font-medium text-fg">
                         {run.error ? 'Kieth stopped' : running || !live ? 'Kieth is working' : 'Kieth finished'}
                       </span>{' '}
@@ -355,11 +401,19 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
               </div>
               <div className="lg:col-span-2">
                 <div className="mb-3 flex items-center justify-between text-xs">
-                  <span className="font-semibold uppercase tracking-wider text-fg-subtle">Findings</span>
-                  <span className="font-mono text-fg-faint">{run.state.findings.length}</span>
+                  <span className="font-semibold uppercase tracking-wider text-fg-subtle">Findings so far</span>
+                  <span className="font-mono text-fg-subtle" aria-label={`${run.state.findings.length} findings`}>
+                    {run.state.findings.length}
+                  </span>
                 </div>
                 {run.state.findings.length === 0 ? (
-                  <div className="ti-shimmer h-24 rounded-xl" />
+                  running ? (
+                    <div className="ti-shimmer h-24 rounded-xl" role="status" aria-label="Waiting for the first findings" />
+                  ) : (
+                    <div className="rounded-xl border border-dashed border-line px-3 py-6 text-center text-xs text-fg-subtle">
+                      {run.error ? 'The run stopped before it found anything.' : 'No findings to show for this run.'}
+                    </div>
+                  )
                 ) : (
                   <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
                     <AnimatePresence initial={false}>
@@ -378,7 +432,9 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
           <motion.div key="reveal-wait" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="mt-8">
             <div className="mx-auto flex max-w-3xl flex-col items-center rounded-3xl border border-line bg-card p-8 text-center">
               <AiOrb size={76} working />
-              <div className="mt-4 text-sm font-medium text-fg">Loading the report from HIVE…</div>
+              <div className="mt-4 text-sm font-medium text-fg" role="status">
+                Opening the report…
+              </div>
               <div className="ti-shimmer mt-6 h-16 w-full rounded-xl" />
             </div>
           </motion.div>
@@ -395,7 +451,9 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
           >
             <div
               className="ti-glow mx-auto max-w-3xl rounded-3xl border bg-card p-8 text-center"
+              // The border takes the verdict's tone too (a bare `border` would fall back to the text colour).
               style={{
+                borderColor: `var(--color-tone-${verdictTone(a.verdict)}-bd)`,
                 ['--ti-glow' as string]: `var(--color-${verdictTone(a.verdict)}-dot)`,
                 ['--ti-glow-border' as string]: `var(--color-tone-${verdictTone(a.verdict)}-bd)`,
               }}
@@ -418,7 +476,13 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
                 <div className="rounded-xl border border-line-subtle bg-fill-1 p-3">
                   <div className="text-[10.5px] uppercase tracking-wider text-fg-subtle">Eligibility</div>
                   <div className="mt-1 text-lg font-semibold text-fg">{a.eligibilityScore}%</div>
-                  <Meter value={a.eligibilityScore / 100} tone={verdictTone(a.verdict)} className="mt-1.5" height={4} />
+                  <Meter
+                    value={a.eligibilityScore / 100}
+                    tone={verdictTone(a.verdict)}
+                    className="mt-1.5"
+                    height={4}
+                    label="Eligibility"
+                  />
                 </div>
                 <div className="rounded-xl border border-line-subtle bg-fill-1 p-3">
                   <div className="text-[10.5px] uppercase tracking-wider text-fg-subtle">Vertical</div>
@@ -430,18 +494,20 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
                     {have}
                     <span className="text-sm text-fg-subtle"> / {a.documentChecklist.length}</span>
                   </div>
-                  <div className="text-[11px] text-fg-subtle">auto-attached</div>
+                  <div className="text-[11px] text-fg-subtle">ready</div>
                 </div>
               </div>
               <div className="mt-6 flex flex-wrap justify-center gap-2">
                 <Button variant="primary" onClick={() => setView('report')}>
                   Open the full report
-                  <ArrowRight size={15} />
+                  <ArrowRight size={15} aria-hidden />
                 </Button>
                 {queue && nextNew && (
                   <Button variant="secondary" onClick={() => navigate(`${DEMO_BASE}/tenders/${nextNew.feed.id}?run=1&queue=1`)}>
-                    <Sparkles size={15} />
-                    Analyze next: {nextNew.feed.referenceNo}
+                    <Sparkles size={15} aria-hidden />
+                    <span className="max-w-[18rem] truncate" title={nextNew.feed.referenceNo}>
+                      Analyze next: {nextNew.feed.referenceNo}
+                    </span>
                   </Button>
                 )}
               </div>
@@ -454,54 +520,100 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
             <SectionProvider key={tab}>
               {/* Tab bar + section index, both sticky under the shell header */}
               <div className="ti-glass sticky top-14 z-20 -mx-4 border-y border-line px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
-                <div className="flex items-center gap-1 overflow-x-auto py-2">
-                  {TABS.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setTab(t.id)}
-                      className={`relative whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition ${
-                        tab === t.id ? 'bg-fill-4 text-fg' : 'text-fg-muted hover:bg-fill-2 hover:text-fg'
-                      }`}
-                    >
-                      {t.label}
-                      {t.id === 'documents' && a.documentChecklist.some((d) => d.status === 'Missing') && (
-                        <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-danger-dot" />
-                      )}
-                    </button>
-                  ))}
-                  <div className="ml-auto flex shrink-0 items-center gap-1 pl-3">
+                <div className="flex items-center gap-2">
+                  {/* The tabs scroll on their own, so the actions on the right never slide out of view. */}
+                  <nav
+                    aria-label="Report tabs"
+                    className="scrollbar-themed flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-2"
+                  >
+                    {TABS.map((t) => {
+                      const missing = t.id === 'documents' && a.documentChecklist.some((d) => d.status === 'Missing')
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setTab(t.id)}
+                          aria-current={tab === t.id ? 'page' : undefined}
+                          title={missing ? 'Some documents are still missing' : undefined}
+                          className={`relative shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition focus-visible:-outline-offset-2 ${
+                            tab === t.id ? 'bg-fill-4 text-fg' : 'text-fg-muted hover:bg-fill-2 hover:text-fg'
+                          }`}
+                        >
+                          {t.label}
+                          {missing && (
+                            <>
+                              <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-danger-dot" aria-hidden />
+                              <span className="sr-only"> (documents missing)</span>
+                            </>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </nav>
+                  <div className="flex shrink-0 items-center gap-1">
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={() =>
-                        toast('Export follows the Tender_Report_Template_v2 layout (.docx) — wired in the full build.')
-                      }
+                      title="Download the report as a Word file"
+                      onClick={() => toast('Word export of the report is not part of this prototype yet.')}
                     >
-                      <Download size={13} />
-                      Export .docx
+                      <Download size={13} aria-hidden />
+                      <span className="sr-only lg:not-sr-only">Export .docx</span>
                     </Button>
                     {live && summary?.latestRun && summary.latestRun.kind !== 'seed' && (
-                      <Button size="sm" variant="ghost" onClick={() => setView('run')}>
-                        <Radar size={13} />
-                        Last run
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        title="See what Kieth did on the last run"
+                        onClick={() => setView('run')}
+                      >
+                        <Radar size={13} aria-hidden />
+                        <span className="sr-only lg:not-sr-only">Last run</span>
                       </Button>
                     )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={run.starting}
-                      onClick={() => {
-                        setView('run')
-                        run.start()
-                      }}
-                    >
-                      <RotateCcw size={13} />
-                      {live ? 'Run again' : 'Replay run'}
-                    </Button>
+                    {live ? (
+                      // A live run takes minutes and replaces this report: ask once before starting.
+                      <ConfirmButton
+                        size="sm"
+                        variant="ghost"
+                        disabled={run.starting}
+                        title="Read the tender again and replace this report. Usually takes 3–6 minutes."
+                        confirmLabel={
+                          <>
+                            <RotateCcw size={13} aria-hidden />
+                            Confirm: run again
+                          </>
+                        }
+                        onConfirm={() => {
+                          setView('run')
+                          run.start()
+                        }}
+                      >
+                        <RotateCcw size={13} aria-hidden />
+                        <span className="sr-only lg:not-sr-only">Run again</span>
+                      </ConfirmButton>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        title="Play the analysis again"
+                        onClick={() => {
+                          setView('run')
+                          run.start()
+                        }}
+                      >
+                        <RotateCcw size={13} aria-hidden />
+                        <span className="sr-only lg:not-sr-only">Replay run</span>
+                      </Button>
+                    )}
                     {nextNew && (
-                      <Button size="sm" variant="secondary" onClick={() => navigate(`${DEMO_BASE}/tenders/${nextNew.feed.id}?run=1&queue=1`)}>
-                        <Sparkles size={13} />
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        title={`Open and analyze the next new tender: ${nextNew.feed.referenceNo}`}
+                        onClick={() => navigate(`${DEMO_BASE}/tenders/${nextNew.feed.id}?run=1&queue=1`)}
+                      >
+                        <Sparkles size={13} aria-hidden />
                         Next tender
                       </Button>
                     )}
@@ -539,11 +651,18 @@ export default function TenderWorkspace() {
     return (
       <div className="mx-auto max-w-3xl px-4 py-16">
         <EmptyState
-          title="No analysed tender at this address"
+          title="Tender not found"
           body={
             <>
-              {live ? 'The HIVE service has no tender with this id.' : 'The prototype ships with three RFPs.'}{' '}
-              <Link to={DEMO_BASE} className="text-brand">Back to the Command Center</Link>.
+              <span className="block">
+                {live
+                  ? 'This link does not match any tender. It may have been removed, or the link is incomplete.'
+                  : 'This link does not match any of the three sample tenders.'}
+              </span>
+              <ButtonLink to={DEMO_BASE} size="sm" className="mt-4">
+                <ArrowLeft size={13} aria-hidden />
+                Back to the Command Center
+              </ButtonLink>
             </>
           }
         />

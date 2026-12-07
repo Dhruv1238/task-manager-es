@@ -130,7 +130,14 @@ describe('ResultCard', () => {
 
   it('counts the places the service did not list', () => {
     const html = renderToStaticMarkup(<ResultCard hit={hit({ moreSources: 3 })} query="x" categoryLabel={label} />)
-    expect(html).toContain('+3 more places')
+    expect(html).toContain('Also in 3 other places, not listed here')
+  })
+
+  it('lists a file once when the passage repeats on the same page of it', () => {
+    const sources = [source({ passageId: 'p1' }), source({ passageId: 'p2' }), source({ passageId: 'p3' })]
+    const html = renderToStaticMarkup(<ResultCard hit={hit({ sources })} query="x" categoryLabel={label} />)
+    expect(html.match(/RFP Volume 1\.pdf<\/span>/g)).toHaveLength(1)
+    expect(html.match(/Open original</g)).toHaveLength(1)
   })
 
   it('shows four places and offers the rest', () => {

@@ -100,39 +100,45 @@ export function SectionNav({ className = '' }: { className?: string }) {
     }, 340)
   }
   return (
-    <div className={`flex items-center gap-1.5 overflow-x-auto py-1.5 ${className}`}>
-      <span className="mr-1 shrink-0 text-[10.5px] font-semibold uppercase tracking-wider text-fg-faint">Jump to</span>
-      {ctx.sections.map((s) => (
-        <button
-          key={s.id}
-          type="button"
-          onClick={() => jump(s.id)}
-          aria-current={active === s.id ? 'location' : undefined}
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
-            active === s.id
-              ? 'border-brand-edge bg-brand-soft text-fg'
-              : 'border-line bg-fill-1 text-fg-muted hover:border-brand-edge hover:text-fg'
-          }`}
-        >
-          {s.number && <span className="font-mono text-[10px] text-brand">{s.number}</span>}
-          {s.label}
-        </button>
-      ))}
-      <span className="ml-auto flex shrink-0 items-center gap-1 pl-3">
+    <div className={`flex items-center gap-2 py-1.5 ${className}`}>
+      {/* The chips scroll on their own, so Expand / Collapse stay in reach on a narrow screen. */}
+      <nav
+        aria-label="Sections on this tab"
+        className="scrollbar-themed flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-0.5 py-1"
+      >
+        <span className="mr-1 shrink-0 text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">Jump to</span>
+        {ctx.sections.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            onClick={() => jump(s.id)}
+            aria-current={active === s.id ? 'location' : undefined}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-offset-0 ${
+              active === s.id
+                ? 'border-brand-edge bg-brand-soft text-fg'
+                : 'border-line bg-fill-1 text-fg-muted hover:border-brand-edge hover:text-fg'
+            }`}
+          >
+            {s.number && <span className="font-mono text-[10px] text-brand">{s.number}</span>}
+            {s.label}
+          </button>
+        ))}
+      </nav>
+      <span className="flex shrink-0 items-center gap-1">
         <button
           type="button"
           onClick={ctx.openAll}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-fg-subtle transition hover:bg-fill-2 hover:text-fg"
+          className="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1.5 text-xs text-fg-muted transition hover:bg-fill-2 hover:text-fg"
         >
-          <ChevronsUpDown size={13} />
+          <ChevronsUpDown size={13} aria-hidden />
           Expand all
         </button>
         <button
           type="button"
           onClick={ctx.closeAll}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-fg-subtle transition hover:bg-fill-2 hover:text-fg"
+          className="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1.5 text-xs text-fg-muted transition hover:bg-fill-2 hover:text-fg"
         >
-          <ChevronsDownUp size={13} />
+          <ChevronsDownUp size={13} aria-hidden />
           Collapse all
         </button>
       </span>
