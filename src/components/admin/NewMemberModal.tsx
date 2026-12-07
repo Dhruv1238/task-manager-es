@@ -19,7 +19,12 @@ function friendlyError(err: unknown): string {
   if (err instanceof FirebaseError) {
     switch (err.code) {
       case 'auth/email-already-in-use':
+      case 'functions/already-exists':
         return 'A user with that email already exists.'
+      case 'functions/permission-denied':
+        return 'You do not have permission to create members or assign the selected role.'
+      case 'functions/unauthenticated':
+        return 'Your session expired. Sign in again and retry.'
       case 'auth/invalid-email':
         return 'That email address looks invalid.'
       case 'auth/weak-password':
@@ -110,7 +115,9 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
       title={result ? 'Member created' : 'New member'}
       description={
         result
-          ? 'Share these credentials with the user out-of-band.'
+          ? result.reusedAccount
+            ? 'The existing sign-in account is now linked to this workspace.'
+            : 'Share these credentials with the user out-of-band.'
           : 'Provision a new workspace account. A temporary password is generated automatically.'
       }
       closeOnBackdrop={!submitting}
@@ -120,19 +127,28 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
           <div className="rounded-xl border border-line bg-card p-5">
             <div className="text-xs uppercase tracking-wider text-fg-subtle">Email</div>
             <div className="mt-1 font-mono text-sm text-fg">{result.email}</div>
-            <div className="mt-4 text-xs uppercase tracking-wider text-fg-subtle">
-              Temporary password
-            </div>
-            <div className="mt-1 font-mono text-sm text-fg">{result.tempPassword}</div>
+            {result.tempPassword ? (
+              <>
+                <div className="mt-4 text-xs uppercase tracking-wider text-fg-subtle">
+                  Temporary password
+                </div>
+                <div className="mt-1 font-mono text-sm text-fg">{result.tempPassword}</div>
+              </>
+            ) : (
+              <p className="mt-4 text-sm text-fg-muted">
+                This account already exists. The member should sign in with their existing method, such as Continue with Google.
+              </p>
+            )}
           </div>
 
           <div className="flex gap-3">
             <button
               type="button"
               onClick={handleCopy}
+              disabled={!result.tempPassword}
               className="flex-1 rounded-lg border border-line bg-fill-2 px-4 py-3 text-sm font-medium text-fg-strong transition hover:bg-fill-4"
             >
-              {copied ? 'Copied!' : 'Copy credentials'}
+              {result.tempPassword ? (copied ? 'Copied!' : 'Copy credentials') : 'Existing account linked'}
             </button>
             <button
               type="button"
@@ -143,9 +159,11 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
             </button>
           </div>
 
-          <p className="text-center text-xs text-fg-subtle">
-            You can always look up this password from the Members page.
-          </p>
+          {result.tempPassword && (
+            <p className="text-center text-xs text-fg-subtle">
+              You can always look up this password from the Members page.
+            </p>
+          )}
         </div>
       ) : (
         <form

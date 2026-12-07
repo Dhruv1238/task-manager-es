@@ -1,5 +1,7 @@
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Users } from 'lucide-react'
 import { useAllUsers } from '../hooks/useAllUsers'
+import { usePermissions } from '../hooks/usePermissions'
 import MyTasksView from '../components/me/MyTasksView'
 import Avatar from '../components/ui/Avatar'
 import UserPicker from '../components/ui/UserPicker'
@@ -21,6 +23,8 @@ export default function MemberTasks() {
   const { uid } = useParams<{ uid: string }>()
   const navigate = useNavigate()
   const { users, loading } = useAllUsers()
+  const { isSuperAdmin, can } = usePermissions()
+  const canCompare = isSuperAdmin || can('workload', 'view')
 
   const viewed = uid ? users.find((u) => u.uid === uid) ?? null : null
   // Must never be empty: myTasksCopy('') means "the reader is the person", so a
@@ -42,20 +46,31 @@ export default function MemberTasks() {
         </p>
       </header>
 
-      <div className="mb-8 max-w-md">
-        <label htmlFor="member-tasks-user" className="mb-1.5 block text-xs font-medium text-fg-subtle">
-          Member
-        </label>
-        <UserPicker
-          id="member-tasks-user"
-          mode="single"
-          clearable
-          value={uid ?? null}
-          placeholder="Choose a member…"
-          onChange={(next) =>
-            navigate(next ? `/admin/member-tasks/${next}` : '/admin/member-tasks')
-          }
-        />
+      <div className="mb-8 flex flex-wrap items-end gap-3">
+        <div className="w-full max-w-md">
+          <label htmlFor="member-tasks-user" className="mb-1.5 block text-xs font-medium text-fg-subtle">
+            Member
+          </label>
+          <UserPicker
+            id="member-tasks-user"
+            mode="single"
+            clearable
+            value={uid ?? null}
+            placeholder="Choose a member…"
+            onChange={(next) =>
+              navigate(next ? `/admin/member-tasks/${next}` : '/admin/member-tasks')
+            }
+          />
+        </div>
+        {canCompare && (
+          <Link
+            to={uid ? `/admin/workload?people=${encodeURIComponent(uid)}` : '/admin/workload'}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-fill-1 px-3 py-2.5 text-sm text-fg-muted transition hover:bg-fill-2 hover:text-fg"
+          >
+            <Users size={15} aria-hidden />
+            {uid ? `Compare ${firstName} with others` : 'Compare several people'}
+          </Link>
+        )}
       </div>
 
       {!uid ? (

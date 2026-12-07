@@ -36,6 +36,7 @@ import {
   statusChangeSnippet,
 } from './taskStatus'
 import { INVERSE_RELATION } from './taskLinks'
+import { MAX_ESTIMATE_MINUTES, normalizeEstimate } from './duration'
 import type {
   DetailsUpdatedEvent,
   FieldUpdatedEvent,
@@ -516,6 +517,33 @@ export async function addTeam(input: AddTeamInput): Promise<string> {
 
   await batch.commit()
   return teamRef.id
+}
+
+export interface SetTeamStatusInput {
+  teamId: string
+  teamName: string
+  status: 'active' | 'deactivated'
+  actorId: string
+  actorName: string
+}
+
+export async function setTeamStatus(input: SetTeamStatusInput): Promise<void> {
+  const isDeactivating = input.status === 'deactivated'
+  const batch = writeBatch(db)
+  batch.update(tenantDoc('teams', input.teamId), isDeactivating
+    ? { status: 'deactivated', deactivatedAt: serverTimestamp(), deactivatedBy: input.actorId }
+    : { status: 'active', reactivatedAt: serverTimestamp() })
+  recordAuditEvent({
+    actorId: input.actorId,
+    actorName: input.actorName,
+    action: isDeactivating ? 'team.deactivated' : 'team.reactivated',
+    targetType: 'team',
+    targetId: input.teamId,
+    targetTitle: input.teamName,
+    teamId: input.teamId,
+    batch,
+  })
+  await batch.commit()
 }
 
 export interface AddMemberToTeamInput {
@@ -1264,7 +1292,12 @@ export async function setProjectTeams(input: SetProjectTeamsInput): Promise<void
   const teamLeadIds: string[] = []
   for (const teamId of input.newTeamIds) {
     const tSnap = await getDoc(tenantDoc('teams', teamId))
-    const lead = tSnap.exists() ? (tSnap.data() as { leadId?: string }).leadId : undefined
+    if (!tSnap.exists()) throw new Error('A selected team no longer exists.')
+    const team = tSnap.data() as { leadId?: string; status?: Team['status'] }
+    if (added.includes(teamId) && team.status === 'deactivated') {
+      throw new Error('A deactivated team cannot be added to a project.')
+    }
+    const lead = team.leadId
     if (lead) teamLeadIds.push(lead)
   }
   const accessKeys = await recomputeProjectAccessKeys(input.projectId, {
@@ -1526,6 +1559,8 @@ export interface AddTeamTaskInput {
   // Hierarchy: the tier of this top-level item (epic/story/task). Defaults to
   // 'task' when the feature is off or unset. 'subtask' is never created here.
   kind?: TaskKind
+  // Optional effort estimate in whole minutes (see Task.estimateMinutes).
+  estimateMinutes?: number | null
 }
 
 export async function addTeamTask(input: AddTeamTaskInput): Promise<string> {
@@ -1555,6 +1590,12 @@ export async function addTeamTask(input: AddTeamTaskInput): Promise<string> {
   const existingTeamIds: string[] = projectData?.teamIds ?? []
   const needsAttach = !existingTeamIds.includes(input.teamId)
   const advanceFromTaskSetup = projectData?.currentStageId === 'task_setup'
+  const teamSnap = await getDoc(tenantDoc('teams', input.teamId))
+  if (!teamSnap.exists()) throw new Error('Selected team no longer exists.')
+  const teamData = teamSnap.data() as { leadId?: string; status?: Team['status'] }
+  if (teamData.status === 'deactivated') {
+    throw new Error('This team is deactivated. Choose an active team to create a task.')
+  }
 
   const batch = writeBatch(db)
   const taskRef = doc(tenantCol('tasks'))
@@ -1569,6 +1610,9 @@ export async function addTeamTask(input: AddTeamTaskInput): Promise<string> {
     status: 'todo',
     priority: input.priority,
     ...(input.dueDate ? { dueDate: input.dueDate } : {}),
+    ...(normalizeEstimate(input.estimateMinutes) != null
+      ? { estimateMinutes: normalizeEstimate(input.estimateMinutes) }
+      : {}),
     teamName: input.teamName,
     projectTitle: input.projectTitle,
     subtaskCount: 0,
@@ -1593,10 +1637,7 @@ export async function addTeamTask(input: AddTeamTaskInput): Promise<string> {
   if (input.assigneeId) accessKeysToAdd.push(input.assigneeId)
 
   if (needsAttach) {
-    const teamSnap = await getDoc(tenantDoc('teams', input.teamId))
-    const teamLeadId = teamSnap.exists()
-      ? (teamSnap.data() as { leadId?: string }).leadId
-      : undefined
+    const teamLeadId = teamData.leadId
     if (teamLeadId) accessKeysToAdd.push(teamLeadId)
     batch.update(projectRef, {
       teamIds: arrayUnion(input.teamId),
@@ -1715,6 +1756,8 @@ export interface AddSubtaskInput {
   projectTitle: string
   createdBy: string
   actorName: string
+  // Optional effort estimate in whole minutes (see Task.estimateMinutes).
+  estimateMinutes?: number | null
 }
 
 export async function addSubtask(input: AddSubtaskInput): Promise<string> {
@@ -1731,6 +1774,12 @@ export async function addSubtask(input: AddSubtaskInput): Promise<string> {
   const crossTeam = input.teamId !== input.parentTeamId
   let needsAttach = false
   let teamLeadId: string | null = null
+  const selectedTeamSnap = await getDoc(tenantDoc('teams', input.teamId))
+  if (!selectedTeamSnap.exists()) throw new Error('Selected team no longer exists.')
+  const selectedTeam = selectedTeamSnap.data() as { leadId?: string; status?: Team['status'] }
+  if (selectedTeam.status === 'deactivated') {
+    throw new Error('This team is deactivated. Choose an active team to create a subtask.')
+  }
   if (crossTeam) {
     const projectSnap = await getDoc(tenantDoc('projects', input.projectId))
     const teamIds: string[] = projectSnap.exists()
@@ -1738,10 +1787,7 @@ export async function addSubtask(input: AddSubtaskInput): Promise<string> {
       : []
     needsAttach = !teamIds.includes(input.teamId)
     if (needsAttach) {
-      const teamSnap = await getDoc(tenantDoc('teams', input.teamId))
-      teamLeadId = teamSnap.exists()
-        ? ((teamSnap.data() as { leadId?: string }).leadId ?? null)
-        : null
+      teamLeadId = selectedTeam.leadId ?? null
     }
   }
 
@@ -1759,6 +1805,9 @@ export async function addSubtask(input: AddSubtaskInput): Promise<string> {
     status: 'todo',
     priority: input.priority,
     ...(input.dueDate ? { dueDate: input.dueDate } : {}),
+    ...(normalizeEstimate(input.estimateMinutes) != null
+      ? { estimateMinutes: normalizeEstimate(input.estimateMinutes) }
+      : {}),
     teamName: input.teamName,
     projectTitle: input.projectTitle,
     subtaskCount: 0,
@@ -1958,6 +2007,56 @@ export interface SetTaskAssigneeInput {
   assigneeName: string | null
   actorId: string
   actorName: string
+}
+
+export interface SetTaskEstimateInput {
+  taskId: string
+  /** Whole minutes, or null to clear the estimate. */
+  minutes: number | null
+  actorId: string
+  actorName: string
+}
+
+// Set, change or clear a task's effort estimate. Deliberately open to ANYONE
+// who can view the task (a delegator outside the team may know the size of the
+// work best), so every change is audited with who made it and the old and new
+// value — that trail is the accountability, not a permission gate. No bell
+// notification: an estimate change isn't worth interrupting people for.
+export async function setTaskEstimate(input: SetTaskEstimateInput): Promise<void> {
+  const next = input.minutes == null ? null : normalizeEstimate(input.minutes)
+  if (input.minutes != null && next == null) {
+    throw new Error(`An estimate must be between 1 minute and ${MAX_ESTIMATE_MINUTES / 60} hours.`)
+  }
+  const ref = tenantDoc('tasks', input.taskId)
+  const snap = await getDoc(ref)
+  if (!snap.exists()) throw new Error('Task not found')
+  const task = snap.data() as {
+    title?: string
+    projectId?: string
+    teamId?: string
+    estimateMinutes?: number
+  }
+  const prev = normalizeEstimate(task.estimateMinutes)
+  if (prev === next) return
+
+  const batch = writeBatch(db)
+  batch.update(ref, {
+    estimateMinutes: next ?? deleteField(),
+    updatedAt: serverTimestamp(),
+  })
+  recordAuditEvent({
+    actorId: input.actorId,
+    actorName: input.actorName,
+    action: 'task.estimate_changed',
+    targetType: 'task',
+    targetId: input.taskId,
+    ...(task.title ? { targetTitle: task.title } : {}),
+    ...(task.projectId ? { projectId: task.projectId } : {}),
+    ...(task.teamId ? { teamId: task.teamId } : {}),
+    payload: { from: prev, to: next },
+    batch,
+  })
+  await batch.commit()
 }
 
 // Reassign a task (any kind — epic/story/task/subtask ride the same doc shape).
@@ -2905,6 +3004,12 @@ export async function duplicateTask(
   const crossTeam = teamId !== source.teamId
   let needsAttach = false
   let teamLeadId: string | null = null
+  const selectedTeamSnap = await getDoc(tenantDoc('teams', teamId))
+  if (!selectedTeamSnap.exists()) throw new Error('Selected team no longer exists.')
+  const selectedTeam = selectedTeamSnap.data() as { leadId?: string; status?: Team['status'] }
+  if (selectedTeam.status === 'deactivated') {
+    throw new Error('This team is deactivated. Choose an active team to duplicate the task.')
+  }
   if (crossTeam) {
     const projectSnap = await getDoc(tenantDoc('projects', source.projectId))
     const teamIds: string[] = projectSnap.exists()
@@ -2912,10 +3017,7 @@ export async function duplicateTask(
       : []
     needsAttach = !teamIds.includes(teamId)
     if (needsAttach) {
-      const teamSnap = await getDoc(tenantDoc('teams', teamId))
-      teamLeadId = teamSnap.exists()
-        ? ((teamSnap.data() as { leadId?: string }).leadId ?? null)
-        : null
+      teamLeadId = selectedTeam.leadId ?? null
     }
   }
 
@@ -2935,6 +3037,10 @@ export async function duplicateTask(
     status: 'todo',
     priority: source.priority,
     ...(source.dueDate ? { dueDate: source.dueDate } : {}),
+    // The copy is the same work, so it starts with the same expected effort.
+    ...(normalizeEstimate(source.estimateMinutes) != null
+      ? { estimateMinutes: normalizeEstimate(source.estimateMinutes) }
+      : {}),
     ...(teamName ? { teamName } : {}),
     ...(source.projectTitle ? { projectTitle: source.projectTitle } : {}),
     ...(source.workType ? { workType: source.workType } : {}),

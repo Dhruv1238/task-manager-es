@@ -9,6 +9,7 @@
 
 import type { Task } from '../types/models'
 import { isTerminal } from './taskStatus'
+import { parseDateKey, shiftDateKey, todayDateKey } from './duration'
 
 export type ProjectBucket = {
   projectId: string
@@ -77,6 +78,78 @@ export function isOverdueTask(t: Task, nowMs: number = Date.now()): boolean {
   if (isTerminal(t.status)) return false
   if (!t.dueDate) return false
   return t.dueDate.toDate().getTime() < nowMs
+}
+
+/**
+ * Is this task on a project that has been submitted? Such work is off the
+ * person's plate, so My Tasks / Member Tasks and Workload Compare all hide it by
+ * default. Fails open: a project missing from the map (still loading, deleted)
+ * keeps its tasks visible. One definition so the pages can't count differently.
+ */
+export function isOnSubmittedProject(
+  t: Pick<Task, 'projectId'>,
+  projectStatusById: Map<string, string>,
+): boolean {
+  return projectStatusById.get(t.projectId) === 'submitted'
+}
+
+// ─── "Show completed" time window ────────────────────────────────────────────
+
+/**
+ * How far back "Show completed" reaches. A preset, or a day the viewer picked.
+ * Without a window the toggle dumped a person's entire finished history into
+ * the lists — years of it — when the question is nearly always "what got done
+ * lately?".
+ */
+export type CompletedRange = '7d' | '30d' | 'month' | 'all' | { since: string }
+
+export const DEFAULT_COMPLETED_RANGE: CompletedRange = '7d'
+
+export const COMPLETED_PRESETS: { value: Exclude<CompletedRange, { since: string }>; label: string }[] = [
+  { value: '7d', label: 'Last 7 days' },
+  { value: '30d', label: 'Last 30 days' },
+  { value: 'month', label: 'This month' },
+  { value: 'all', label: 'All time' },
+]
+
+/**
+ * The first calendar day (local, 'YYYY-MM-DD') the range includes, or null for
+ * "all time". "Last 7 days" counts today as day one, so it starts 6 days back.
+ */
+export function completedSinceKey(range: CompletedRange, todayKey: string = todayDateKey()): string | null {
+  if (typeof range === 'object') return parseDateKey(range.since) ? range.since : null
+  switch (range) {
+    case '7d':
+      return shiftDateKey(todayKey, -6)
+    case '30d':
+      return shiftDateKey(todayKey, -29)
+    case 'month':
+      return `${todayKey.slice(0, 7)}-01`
+    case 'all':
+      return null
+  }
+}
+
+/**
+ * When a finished task was finished. `completedAt` is stamped only on Done, so
+ * a cancelled task (and a legacy Done doc that predates the stamp) falls back
+ * to its last update — for a terminal task that is the moment it was closed,
+ * or later if someone has touched it since.
+ */
+export function finishedAtMs(t: Pick<Task, 'completedAt' | 'updatedAt'>): number {
+  return (t.completedAt ?? t.updatedAt)?.toDate().getTime() ?? 0
+}
+
+/**
+ * The list filter behind "Show completed": open work always stays; finished
+ * work (done or cancelled) shows only when asked for, and only if it was
+ * finished on or after `sinceKey` (local midnight of that day). null = no limit.
+ */
+export function filterCompleted(tasks: Task[], showCompleted: boolean, sinceKey: string | null): Task[] {
+  if (!showCompleted) return tasks.filter((t) => !isTerminal(t.status))
+  const sinceMs = sinceKey ? (parseDateKey(sinceKey)?.getTime() ?? null) : null
+  if (sinceMs == null) return tasks
+  return tasks.filter((t) => !isTerminal(t.status) || finishedAtMs(t) >= sinceMs)
 }
 
 export interface ProjectTaskCount {

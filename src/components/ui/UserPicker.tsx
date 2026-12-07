@@ -143,6 +143,7 @@ export default function UserPicker(props: Props) {
     const s = search.trim().toLowerCase()
     const includeSet = includeUids ? new Set(includeUids) : null
     return users
+      .filter((u) => u.status !== 'deactivated')
       .filter((u) => (includeSet ? includeSet.has(u.uid) : true))
       .filter((u) => !excludeUids.includes(u.uid))
       .filter((u) => {

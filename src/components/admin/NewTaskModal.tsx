@@ -10,6 +10,8 @@ import { useAllTeams } from '../../hooks/useAllTeams'
 import { useAllUsers } from '../../hooks/useAllUsers'
 import { addTeamTask } from '../../lib/firestore'
 import { KIND_STYLES } from '../../lib/taskKind'
+import EstimateFields from '../tasks/EstimateFields'
+import { EMPTY_ESTIMATE, draftError, draftToMinutes, type EstimateDraft } from '../../lib/estimateDraft'
 import type { TaskKind, TaskPriority, WorkType } from '../../types/models'
 
 interface Props {
@@ -61,6 +63,7 @@ export default function NewTaskModal({
   const [description, setDescription] = useState('')
   const [priority, setPriority] = useState<TaskPriority>('medium')
   const [dueDate, setDueDate] = useState('')
+  const [estimate, setEstimate] = useState<EstimateDraft>(EMPTY_ESTIMATE)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -74,6 +77,7 @@ export default function NewTaskModal({
       setDescription('')
       setPriority('medium')
       setDueDate('')
+      setEstimate(EMPTY_ESTIMATE)
       setError(null)
       setSubmitting(false)
     }
@@ -113,6 +117,15 @@ export default function NewTaskModal({
       setError('Selected team not found.')
       return
     }
+    if (team.status === 'deactivated') {
+      setError('This team is deactivated. Choose an active team to create a task.')
+      return
+    }
+    const estimateProblem = draftError(estimate)
+    if (estimateProblem) {
+      setError(`Estimate: ${estimateProblem}`)
+      return
+    }
     setError(null)
     setSubmitting(true)
     try {
@@ -126,6 +139,7 @@ export default function NewTaskModal({
         description: description.trim(),
         priority,
         dueDate: dueDate ? Timestamp.fromDate(new Date(dueDate)) : undefined,
+        estimateMinutes: draftToMinutes(estimate),
         createdBy: user.uid,
         actorName: profile?.displayName ?? user.email ?? 'User',
         workType: templateCode === CUSTOM ? undefined : templateCode,
@@ -143,7 +157,7 @@ export default function NewTaskModal({
 
   const inputCls =
     'w-full rounded-lg border border-line bg-fill-2 px-4 py-3 text-fg placeholder:text-fg-faint outline-none transition focus:border-brand-edge focus:bg-fill-3 focus:ring-2 focus:ring-brand-ring'
-  const canSubmit = !!title.trim() && !!teamId && !submitting
+  const canSubmit = !!title.trim() && !!teamId && selectedTeam?.status !== 'deactivated' && !submitting
 
   const description2 = initialTeamName
     ? `Adding a task to ${initialTeamName}.`
@@ -238,6 +252,11 @@ export default function NewTaskModal({
               }}
               placeholder="Search teams…"
             />
+            {selectedTeam?.status === 'deactivated' && (
+              <p className="text-xs text-tone-warn-fg">
+                This team is inactive. Choose an active team to create a task.
+              </p>
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -297,6 +316,13 @@ export default function NewTaskModal({
               className={`${inputCls} scheme-dark`}
             />
           </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="task-estimate-hours" className="text-sm font-medium text-fg-muted">
+            Estimate <span className="font-normal text-fg-subtle">(optional) · how long should this take?</span>
+          </label>
+          <EstimateFields idPrefix="task-estimate" value={estimate} onChange={setEstimate} disabled={submitting} />
         </div>
 
         {error && (

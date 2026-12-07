@@ -37,6 +37,7 @@ export default function DuplicateTaskModal({ open, onClose, task, onDuplicated }
   const [assigneeId, setAssigneeId] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const selectedTeam = teams.find((team) => team.id === teamId)
 
   // Seed on open / when the dialog is pointed at a different task. Keyed on
   // task.id (NOT the live title/description/assignee) so a concurrent edit to
@@ -73,6 +74,10 @@ export default function DuplicateTaskModal({ open, onClose, task, onDuplicated }
     }
     if (!teamId) {
       setError('Pick a team.')
+      return
+    }
+    if (selectedTeam?.status === 'deactivated') {
+      setError('This team is deactivated. Choose an active team to duplicate the task.')
       return
     }
     setError(null)
@@ -161,7 +166,17 @@ export default function DuplicateTaskModal({ open, onClose, task, onDuplicated }
               }}
               placeholder="Search teams…"
             />
+            {selectedTeam?.status === 'deactivated' && (
+              <p className="mt-1.5 text-xs text-tone-warn-fg">
+                This team is inactive. Choose an active team to duplicate the task.
+              </p>
+            )}
           </div>
+        )}
+        {!crossTeamOn && selectedTeam?.status === 'deactivated' && (
+          <p className="text-xs text-tone-warn-fg">
+            This task belongs to an inactive team and cannot be duplicated.
+          </p>
         )}
 
         <div className="space-y-1.5">
@@ -206,7 +221,7 @@ export default function DuplicateTaskModal({ open, onClose, task, onDuplicated }
           </button>
           <button
             type="submit"
-            disabled={submitting || !title.trim()}
+            disabled={submitting || !title.trim() || !teamId || selectedTeam?.status === 'deactivated'}
             className="flex-1 rounded-lg bg-brand-gradient px-4 py-2.5 text-sm font-medium text-white shadow-lg shadow-purple-900/30 transition hover-brand-gradient disabled:cursor-not-allowed disabled:opacity-60"
           >
             {submitting ? 'Duplicating…' : 'Duplicate task'}

@@ -8,6 +8,8 @@ import { useAuth } from '../../contexts/AuthContext'
 import { useFeature } from '../../contexts/AppConfigContext'
 import { addSubtask } from '../../lib/firestore'
 import { addChildLabel, effectiveKind } from '../../lib/taskKind'
+import EstimateFields from './EstimateFields'
+import { EMPTY_ESTIMATE, draftError, draftToMinutes, type EstimateDraft } from '../../lib/estimateDraft'
 import type { Task, TaskPriority, Team, User } from '../../types/models'
 
 interface Props {
@@ -38,6 +40,7 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
   const [assigneeId, setAssigneeId] = useState<string | null>(null)
   const [priority, setPriority] = useState<TaskPriority>('medium')
   const [dueDate, setDueDate] = useState('')
+  const [estimate, setEstimate] = useState<EstimateDraft>(EMPTY_ESTIMATE)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -55,6 +58,7 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
     setAssigneeId(null)
     setPriority('medium')
     setDueDate('')
+    setEstimate(EMPTY_ESTIMATE)
     setError(null)
     setSubmitting(false)
   }
@@ -89,6 +93,11 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
       setError('Selected user not found.')
       return
     }
+    const estimateProblem = draftError(estimate)
+    if (estimateProblem) {
+      setError(`Estimate: ${estimateProblem}`)
+      return
+    }
     setError(null)
     setSubmitting(true)
     try {
@@ -105,6 +114,7 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
         description: description.trim() || undefined,
         priority,
         dueDate: dueDate ? Timestamp.fromDate(new Date(dueDate)) : undefined,
+        estimateMinutes: draftToMinutes(estimate),
         assigneeId: assignee.uid,
         assigneeName: assignee.displayName,
         createdBy: user.uid,
@@ -156,15 +166,28 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
           />
 
           {crossTeamOn && (
-            <TeamPicker
-              value={teamId}
-              onChange={(next) => {
-                setTeamId(next)
-                // Reset assignee — the previous pick may not belong to the new team.
-                setAssigneeId(null)
-              }}
-              placeholder="Search teams…"
-            />
+            <div className="space-y-1.5">
+              <TeamPicker
+                value={teamId}
+                onChange={(next) => {
+                  setTeamId(next)
+                  // Reset assignee — the previous pick may not belong to the new team.
+                  setAssigneeId(null)
+                }}
+                placeholder="Search teams…"
+              />
+              {selectedTeam?.status === 'deactivated' && (
+                <p className="text-xs text-tone-warn-fg">
+                  This team is inactive. Choose an active team to add a subtask.
+                </p>
+              )}
+            </div>
+          )}
+
+          {!crossTeamOn && selectedTeam?.status === 'deactivated' && (
+            <p className="text-xs text-tone-warn-fg">
+              This team is inactive, so new subtasks cannot be added to it.
+            </p>
           )}
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -204,6 +227,13 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
             })}
           </div>
 
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <label htmlFor="subtask-estimate-hours" className="text-xs text-fg-subtle">
+              Estimate (optional)
+            </label>
+            <EstimateFields idPrefix="subtask-estimate" value={estimate} onChange={setEstimate} disabled={submitting} />
+          </div>
+
           <textarea
             value={description}
             onChange={(e) => setDescription(e.target.value)}
@@ -232,7 +262,7 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
             </button>
             <button
               type="submit"
-              disabled={submitting || !title.trim() || !assigneeId || !teamId}
+              disabled={submitting || !title.trim() || !assigneeId || !teamId || selectedTeam?.status === 'deactivated'}
               className="rounded-lg bg-brand-gradient px-4 py-2 text-xs font-medium text-white shadow-lg shadow-purple-900/30 transition hover-brand-gradient disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting ? (

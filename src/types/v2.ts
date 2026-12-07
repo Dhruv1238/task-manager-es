@@ -69,6 +69,11 @@ export const DEFAULT_MODULE_IDS = [
   'members',
   'workflows',
   'reports',
+  // Workload Compare (/admin/workload): side-by-side open work for a chosen set
+  // of people. Its own column so it can be granted to managers without the rest
+  // of Reports; holding it also admits the per-person Member Tasks page its
+  // cards link into (App.tsx).
+  'workload',
   // RELEASE(kpi-reports): KPI Reports is pushed but not yet released to the
   // client. Uncomment this module id (and its MODULE_LABELS entry below) to
   // surface the permission column in the access matrix, together with the
@@ -87,6 +92,7 @@ export const MODULE_LABELS: Record<string, string> = {
   members: 'Members',
   workflows: 'Workflows',
   reports: 'Reports',
+  workload: 'Team Workload',
   // RELEASE(kpi-reports): uncomment together with the module id above.
   // kpi_reports: 'KPI Reports',
   credentials: 'Credentials',

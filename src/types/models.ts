@@ -104,6 +104,11 @@ export interface Team {
   id: string
   name: string
   description?: string
+  // Missing means active for teams created before status tracking was added.
+  status?: 'active' | 'deactivated'
+  deactivatedAt?: Timestamp
+  deactivatedBy?: string
+  reactivatedAt?: Timestamp
   leadId: string
   memberIds: string[]
   projectIds: string[]
@@ -312,6 +317,11 @@ export interface Task {
   // from the entries. Display-only — the /admin/time report always re-sums the
   // raw entries, so a stale counter is cosmetic. Missing on legacy tasks → 0.
   timeSpentMinutes?: number
+  // Expected effort in whole minutes, set by anyone who can open the task.
+  // Missing = not estimated (there is no zero estimate). Same unit as
+  // timeSpentMinutes so the two compare directly. Written by setTaskEstimate
+  // (audited as task.estimate_changed) and at creation / duplication.
+  estimateMinutes?: number
 
   attachments: Attachment[]
 
@@ -575,6 +585,8 @@ export type AuditAction =
   | 'task.linked'
   | 'task.unlinked'
   | 'task.updated'
+  // Effort estimate set, changed or cleared. payload {from, to}: minutes | null.
+  | 'task.estimate_changed'
   // Time logging (features.timeTracking). The actor is whoever performed the
   // write, which on a correction may be an admin rather than the entry's owner.
   | 'task.time_logged'
@@ -583,6 +595,7 @@ export type AuditAction =
   // Admin-sensitive
   | 'user.created'
   | 'user.role_changed'
+  | 'user.profile_updated'
   // Phase 3.6: explicit hierarchy-role assignment changed.
   | 'user.roles_changed'
   // Account activation state changed via the Members page.
@@ -592,6 +605,8 @@ export type AuditAction =
   | 'team.member_added'
   | 'team.member_removed'
   | 'team.lead_changed'
+  | 'team.deactivated'
+  | 'team.reactivated'
   // Org-structure (phase 1)
   | 'org_structure.setup_completed'
   | 'org_structure.updated'

@@ -36,7 +36,7 @@ export default function SendBackModal({ open, onClose, task }: Props) {
     const ids = [team.leadId, ...team.memberIds.filter((id) => id !== team.leadId)]
     return ids
       .map((id) => users.find((u) => u.uid === id))
-      .filter((u): u is (typeof users)[number] => Boolean(u))
+      .filter((u): u is (typeof users)[number] => !!u && u.status !== 'deactivated')
   }, [team, users])
 
   useEffect(() => {

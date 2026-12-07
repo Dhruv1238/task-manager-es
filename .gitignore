@@ -27,3 +27,6 @@ dist-ssr
 *.sw?
 
 temp/
+
+# Member import outputs (contain temp passwords)
+scripts/out/
