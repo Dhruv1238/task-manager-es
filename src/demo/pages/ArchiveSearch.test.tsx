@@ -95,7 +95,7 @@ describe('ArchiveSearch page', () => {
         </MemoryRouter>
       </DataCtx.Provider>,
     )
-    expect(html).toContain('Connecting to the archive')
+    expect(html).toContain('Connecting to the vault')
   })
 })
 
@@ -180,12 +180,12 @@ describe('Results', () => {
 
   it('has an empty state that offers to clear filters', () => {
     const html = renderResults({ current: { key: 'k', data: answer({ hits: [] }) }, filtersActive: true })
-    expect(html).toContain('Nothing in the archive matches')
+    expect(html).toContain('Nothing in the vault matches')
     expect(html).toContain('Clear filters')
   })
 
   it('shows a loading skeleton, then keeps the previous answer while a new one loads', () => {
-    expect(renderResults({ searching: true })).toContain('Searching the archive')
+    expect(renderResults({ searching: true })).toContain('Searching the vault')
     const html = renderResults({ searching: true, previous: { key: 'old', data: answer() } })
     expect(html).toContain('Updating')
     expect(html).toContain('pavilion')
@@ -211,7 +211,7 @@ describe('Results transient errors', () => {
     expect(t).toContain('took too long')
     expect(t).toContain('Retry')
     const b = renderResults({ current: { key: 'k', error: { status: 503, message: 'archive busy, retry shortly' } } })
-    expect(b).toContain('The archive is busy')
+    expect(b).toContain('The vault is busy')
     expect(b).toContain('Retry')
   })
 })

@@ -69,11 +69,17 @@ import { Button, ButtonLink, EmptyState, Pill } from '../ui/primitives'
 import type { Tone } from '../ui/tones'
 
 /**
- * Live mode: search the company's archive of past tenders (hive-intel's
- * read-only /api/archive). The page checks the archive's status first; when it
+ * Live mode: search everything the company holds (hive-intel's read-only
+ * /api/archive), which the client knows as the Document Vault. The body checks
+ * the archive's status first; when it
  * is off or out of reach (it sits on the office VPN) a calm notice with a retry
  * replaces the page. The submitted search and its filters live in the URL, so a
  * reload or a shared link lands on the same results. Logic is in lib/archive.ts.
+ *
+ * `ArchiveSearchBody` is the whole search experience and is embedded in the
+ * Document Vault page (`embedded`: no page title, and other URL params such as
+ * ?view= are kept). The default export is a thin page wrapper, used for the old
+ * /demo/archive route in static mode, where it only shows a notice.
  */
 
 interface Failure {
@@ -122,8 +128,14 @@ const TEXT_BTN = `inline-flex min-h-6 items-center gap-1 rounded-md text-xs font
 
 export default function ArchiveSearch() {
   const { live } = useData()
-  return live ? <ArchiveLive /> : <ArchiveStaticNotice />
+  return live ? <ArchiveSearchBody /> : <ArchiveStaticNotice />
 }
+
+/** The URL params this body does not own (e.g. the vault's ?view=), carried through every search change. */
+const FOREIGN_PARAMS = ['view'] as const
+
+/** Order-insensitive form of a query string, to tell whether two searches are the same. */
+const canonical = (p: URLSearchParams): string => [...p.entries()].map(([k, v]) => `${k}=${v}`).sort().join('&')
 
 /** Static walkthrough: nothing to search and nothing is fetched. */
 function ArchiveStaticNotice() {
@@ -143,7 +155,7 @@ function ArchiveStaticNotice() {
   )
 }
 
-function ArchiveLive() {
+export function ArchiveSearchBody({ embedded = false }: { embedded?: boolean }) {
   const { categories: metaCategories } = useData()
   const [params, setParams] = useSearchParams()
   const paramString = params.toString()
@@ -257,7 +269,11 @@ function ArchiveLive() {
   /** Puts a search in the URL; the same search submitted again runs again. */
   const go = (next: ArchiveQueryState, opts: { replace: boolean; rerun?: boolean }) => {
     const p = archiveParams(next)
-    if (p.toString() === paramString) {
+    FOREIGN_PARAMS.forEach((key) => {
+      const v = params.get(key)
+      if (v !== null) p.set(key, v)
+    })
+    if (canonical(p) === canonical(params)) {
       if (opts.rerun) setSearchNonce((n) => n + 1)
       return
     }
@@ -284,8 +300,8 @@ function ArchiveLive() {
   const active = activeFilterCount(view.filters)
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-      <PageHeader status={ready ? status : null} />
+    <div className={embedded ? '' : 'mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8'}>
+      {embedded ? <EmbeddedSummary status={ready ? status : null} /> : <PageHeader status={ready ? status : null} />}
 
       {statusRes === null ? (
         <Connecting />
@@ -301,7 +317,7 @@ function ArchiveLive() {
       ) : statusFailure ? (
         <Notice
           icon={<ServerCrash size={18} />}
-          title="Could not check the archive"
+          title="Could not check the vault"
           body={statusFailure.message}
           retrying={statusChecking}
           onRetry={retry}
@@ -313,9 +329,9 @@ function ArchiveLive() {
               {noteFromStatus(status)}
             </p>
           )}
-          <form role="search" onSubmit={submit} className="mt-6">
+          <form role="search" onSubmit={submit} className={embedded ? 'mt-3' : 'mt-6'}>
             <label htmlFor="archive-q" className="sr-only">
-              Search the archive
+              Search the vault
             </label>
             <div className="flex items-center gap-2 rounded-2xl border border-line bg-card p-1.5 pl-4 transition focus-within:border-brand-edge focus-within:ring-2 focus-within:ring-brand-ring">
               <Search size={18} className="shrink-0 text-fg-faint" aria-hidden />
@@ -330,7 +346,7 @@ function ArchiveLive() {
                 autoComplete="off"
                 spellCheck={false}
                 autoFocus={!view.q}
-                placeholder="Search past tenders, our submissions, work orders…"
+                placeholder="Search the vault: past tenders, our submissions, work orders…"
                 className="h-10 min-w-0 flex-1 bg-transparent text-[15px] text-fg placeholder:text-fg-faint focus:outline-none"
               />
               <Button type="submit" variant="primary" className="shrink-0">
@@ -341,7 +357,7 @@ function ArchiveLive() {
             <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1 text-[11px] text-fg-subtle">
               <span className="inline-flex items-center gap-1.5">
                 <ShieldCheck size={12} className="shrink-0 text-success-dot" />
-                Salary records are kept out of the archive search, and passages with pay details are withheld.
+                Salary records are kept out of the vault search, and passages with pay details are withheld.
               </span>
               <span className="hidden sm:inline">
                 Press <kbd className="rounded border border-line bg-fill-2 px-1 font-mono text-[10px] text-fg-muted">/</kbd> to search,{' '}
@@ -436,11 +452,26 @@ function PageHeader({ status }: { status: ArchiveStatus | null }) {
   )
 }
 
+/** In the vault page the title and counts are above the tabs; this is only the search's own state. */
+function EmbeddedSummary({ status }: { status: ArchiveStatus | null }) {
+  if (!status?.search) return null
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-fg-subtle">
+      <span>
+        {status.counts ? `${plural(status.counts.passages, 'passage', 'passages')} searchable` : 'Searchable'}, quoted with the place they came from.
+      </span>
+      <Pill tone="brandtone" dot size="xs" title={searchKindHint(status.search)}>
+        {searchKindLabel(status.search)}
+      </Pill>
+    </div>
+  )
+}
+
 function Connecting() {
   return (
     <div className="mx-auto mt-14 flex max-w-xl flex-col items-center text-center" role="status">
       <AiOrb size={64} working />
-      <div className="mt-4 text-sm font-medium text-fg">Connecting to the archive…</div>
+      <div className="mt-4 text-sm font-medium text-fg">Connecting to the vault…</div>
       <div className="mt-1 text-xs text-fg-subtle">It sits on the office network, so this can take a few seconds.</div>
     </div>
   )
@@ -481,7 +512,7 @@ function Notice({
             {retrying ? 'Checking…' : 'Retry'}
           </Button>
           <span role="status" className="text-xs text-fg-subtle">
-            {retrying ? 'Checking the archive…' : ''}
+            {retrying ? 'Checking the vault…' : ''}
           </span>
         </div>
       </div>
@@ -747,7 +778,7 @@ export function Results({
         {/* Same height as the count line that replaces it, so the cards below do not jump. */}
         <div className="flex min-h-6 items-center gap-2 text-sm text-fg-muted" role="status">
           <LoaderCircle size={14} className="shrink-0 animate-spin text-brand" aria-hidden />
-          Searching the archive…
+          Searching the vault…
         </div>
         <div className="mt-3 space-y-3">
           {[0, 1, 2].map((i) => (
@@ -790,7 +821,7 @@ export function Results({
         <EmptyState
           className="mt-3"
           icon={<SearchX size={22} />}
-          title="Nothing in the archive matches"
+          title="Nothing in the vault matches"
           body={
             <>
               {filtersActive ? 'Try fewer words, or clear the filters.' : 'Try different or fewer words.'}
@@ -893,7 +924,7 @@ export function ResultCard({ hit, query, categoryLabel }: { hit: ArchiveHit; que
               </button>
             )}
             {more && (
-              <span className="text-fg-subtle" title="The archive holds this passage in more places than it lists here">
+              <span className="text-fg-subtle" title="The vault holds this passage in more places than it lists here">
                 {more}
               </span>
             )}

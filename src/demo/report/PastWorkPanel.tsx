@@ -726,7 +726,7 @@ function CriterionBlock({
             <p className={`mt-1.5 text-fg-subtle ${META}`}>
               {c.alternatives.length
                 ? 'No job meets this requirement yet. Add one of the alternatives below, or loosen the filter.'
-                : 'No job in the archive matches this filter. Loosen it to see more.'}
+                : 'No job in the vault matches this filter. Loosen it to see more.'}
             </p>
           ) : (
             <ol className="mt-1.5 space-y-1.5">

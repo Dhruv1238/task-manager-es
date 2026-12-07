@@ -1,8 +1,12 @@
-import { useState } from 'react'
-import { Building2, Database, FileText, Landmark, ScrollText, ShieldAlert, TriangleAlert } from 'lucide-react'
+import { useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { Building2, Database, FileText, FolderArchive, Landmark, Search, ScrollText, ShieldAlert, TriangleAlert } from 'lucide-react'
 import { useData } from '../data/useData'
 import { useRunFeed } from '../lib/runFeed'
+import { fmtCount } from '../lib/archive'
 import { fmtDate, fmtInr, fmtLakhs } from '../lib/format'
+import { useArchiveOverview } from '../lib/useArchiveOverview'
+import { ArchiveSearchBody } from './ArchiveSearch'
 import { Clamp, EmptyState, Pill, Row, Section, StatTile, TableWrap } from '../ui/primitives'
 import { TD, TH, type Tone } from '../ui/tones'
 import { SectionNav, SectionProvider } from '../ui/sections'
@@ -75,8 +79,61 @@ const TD_LEAD = 'px-3 py-2.5 align-top text-sm font-medium text-fg'
 const CHIP =
   'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring'
 
+type VaultView = 'search' | 'company'
+const VIEWS: { id: VaultView; label: string; icon: ReactNode }[] = [
+  { id: 'search', label: 'Search the vault', icon: <Search size={14} aria-hidden /> },
+  { id: 'company', label: 'Company profile', icon: <Building2 size={14} aria-hidden /> },
+]
+
+/** The two views of the live vault as a compact segmented control; the choice lives in the URL (?view=). */
+function ViewTabs({ view, onChange }: { view: VaultView; onChange: (v: VaultView) => void }) {
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+    e.preventDefault()
+    const next = VIEWS[(VIEWS.findIndex((v) => v.id === view) + (e.key === 'ArrowRight' ? 1 : VIEWS.length - 1)) % VIEWS.length]
+    onChange(next.id)
+    document.getElementById(`vault-tab-${next.id}`)?.focus()
+  }
+  return (
+    <div role="tablist" aria-label="Document Vault views" onKeyDown={onKey} className="inline-flex max-w-full rounded-xl border border-line bg-fill-1 p-1">
+      {VIEWS.map((v) => {
+        const on = v.id === view
+        return (
+          <button
+            key={v.id}
+            id={`vault-tab-${v.id}`}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            aria-controls="vault-panel"
+            tabIndex={on ? 0 : -1}
+            onClick={() => onChange(v.id)}
+            className={`inline-flex min-h-9 items-center gap-2 whitespace-nowrap rounded-lg border px-3.5 text-sm font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring sm:px-4 ${
+              on ? 'border-brand-edge bg-brand-soft text-fg' : 'border-transparent text-fg-muted hover:bg-fill-2 hover:text-fg'
+            }`}
+          >
+            <span className={on ? 'text-brand' : 'text-fg-subtle'}>{v.icon}</span>
+            {v.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+const PLACEHOLDER = <span className="ti-shimmer inline-block h-7 w-20 rounded align-middle" role="status" aria-label="Loading" />
+
 export default function DocumentVault() {
   const { live, company, experience, gaps } = useData()
+  const [params, setParams] = useSearchParams()
+  const view: VaultView = live && params.get('view') === 'company' ? 'company' : 'search'
+  const setView = (v: VaultView) => {
+    const next = new URLSearchParams(params)
+    if (v === 'company') next.set('view', 'company')
+    else next.delete('view')
+    setParams(next)
+  }
+  const overview = useArchiveOverview(live)
   const { bundles } = useRunFeed()
   const usage = new Map<string, number>()
   bundles.forEach((b) => {
@@ -95,8 +152,9 @@ export default function DocumentVault() {
       <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-brand">Document Vault</div>
       <h1 className="mt-1 break-words text-3xl font-semibold tracking-tight text-fg">{company.legalName}</h1>
       <p className="mt-1.5 max-w-3xl text-sm text-fg-muted">
-        One company profile for every bid. Kieth attaches documents from here and checks their validity dates{live ? '.' : `, and
-        tells you what a tender needs that the vault does not hold yet.`}
+        {live
+          ? 'Everything the company holds for bidding: past tenders, what was submitted, work orders, certificates and company papers. Search all of it here, and Kieth attaches from it and checks validity dates.'
+          : 'One company profile for every bid. Kieth attaches documents from here and checks their validity dates, and tells you what a tender needs that the vault does not hold yet.'}
       </p>
       <div className="mt-3 flex flex-wrap gap-1.5">
         <Pill tone="neutral">CIN {company.cin}</Pill>
@@ -104,13 +162,54 @@ export default function DocumentVault() {
         <Pill tone="neutral">GSTIN {company.gstin}</Pill>
       </div>
 
-      <div className={`mt-6 grid gap-3 sm:grid-cols-2 ${live ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}`}>
-        <StatTile label="Documents on file" value={company.repository.length} hint={live ? 'statutory, financial, HR and experience' : scanned ? `${scanned} scanned ${scanned === 1 ? 'image' : 'images'}, text not readable` : 'all with readable text'} icon={<Database size={16} />} tone="brandtone" />
-        <StatTile label={`Revenue FY ${latest?.fy ?? ''}`} value={fmtLakhs(latest?.revenueFromOperationsLakhs)} hint={`PAT ${fmtLakhs(latest?.profitAfterTaxLakhs)} · net worth ${fmtLakhs(latest?.netWorthLakhs)}`} icon={<Landmark size={16} />} tone="mint" />
-        <StatTile label="Work orders on record" value={experience.overall.count} hint={`${experience.overall.distinctClients} clients · ${experience.overall.fyRange}`} icon={<ScrollText size={16} />} tone="info" />
-        {!live && <StatTile label="Must-have gaps" value={p0.length} hint="needed by most tenders, not on file" icon={<ShieldAlert size={16} />} tone={p0.length ? 'danger' : 'success'} />}
+      <div className={`mt-6 grid gap-3 sm:grid-cols-2 ${live ? (overview.state === 'unavailable' ? 'lg:grid-cols-3' : 'lg:grid-cols-4') : 'lg:grid-cols-4'}`}>
+        {live && overview.state !== 'unavailable' ? (
+          <>
+            <StatTile
+              label="Documents in the vault"
+              value={overview.state === 'ready' ? fmtCount(overview.counts.files) : PLACEHOLDER}
+              hint={overview.state === 'ready' ? `${fmtCount(overview.counts.linkedFiles)} with a stored original` : undefined}
+              icon={<Database size={16} />}
+              tone="brandtone"
+            />
+            <StatTile
+              label="Past tenders"
+              value={overview.state === 'ready' ? fmtCount(overview.counts.tenders) : PLACEHOLDER}
+              hint={overview.state === 'ready' ? 'tender papers and what we submitted' : undefined}
+              icon={<FolderArchive size={16} />}
+              tone="info"
+            />
+            <StatTile
+              label="Work-order documents"
+              value={overview.state === 'ready' ? (overview.workOrders !== null ? fmtCount(overview.workOrders) : overview.workOrdersLoading ? PLACEHOLDER : '—') : PLACEHOLDER}
+              hint={overview.state === 'ready' && overview.workOrders !== null ? 'files; one order can have several' : undefined}
+              icon={<ScrollText size={16} />}
+              tone="success"
+            />
+            <StatTile label={`Revenue FY ${latest?.fy ?? ''}`} value={fmtLakhs(latest?.revenueFromOperationsLakhs)} hint={`PAT ${fmtLakhs(latest?.profitAfterTaxLakhs)} · net worth ${fmtLakhs(latest?.netWorthLakhs)}`} icon={<Landmark size={16} />} tone="mint" />
+          </>
+        ) : (
+          <>
+            <StatTile label="Documents on file" value={company.repository.length} hint={live ? 'statutory, financial, HR and experience' : scanned ? `${scanned} scanned ${scanned === 1 ? 'image' : 'images'}, text not readable` : 'all with readable text'} icon={<Database size={16} />} tone="brandtone" />
+            <StatTile label={`Revenue FY ${latest?.fy ?? ''}`} value={fmtLakhs(latest?.revenueFromOperationsLakhs)} hint={`PAT ${fmtLakhs(latest?.profitAfterTaxLakhs)} · net worth ${fmtLakhs(latest?.netWorthLakhs)}`} icon={<Landmark size={16} />} tone="mint" />
+            <StatTile label="Work orders on record" value={experience.overall.count} hint={`${experience.overall.distinctClients} clients · ${experience.overall.fyRange}`} icon={<ScrollText size={16} />} tone="info" />
+            {!live && <StatTile label="Must-have gaps" value={p0.length} hint="needed by most tenders, not on file" icon={<ShieldAlert size={16} />} tone={p0.length ? 'danger' : 'success'} />}
+          </>
+        )}
       </div>
 
+      {live && (
+        <div className="mt-6">
+          <ViewTabs view={view} onChange={setView} />
+        </div>
+      )}
+
+      {live && view === 'search' ? (
+        <div id="vault-panel" role="tabpanel" aria-labelledby="vault-tab-search" className="mt-5">
+          <ArchiveSearchBody embedded />
+        </div>
+      ) : (
+      <div id="vault-panel" role={live ? 'tabpanel' : undefined} aria-labelledby={live ? 'vault-tab-company' : undefined}>
       <SectionProvider>
         <div className="ti-glass sticky top-14 z-20 -mx-4 mt-6 border-y border-line px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
           <SectionNav />
@@ -154,7 +253,7 @@ export default function DocumentVault() {
           </div>
         </Section>
 
-        <Section id="repo-docs" eyebrow="Company documents" title="Documents on file" navLabel="Documents" summary={<Pill tone="neutral">{company.repository.length} on file</Pill>} description={live ? 'Statutory, financial, HR and experience documents on file.' : 'Statutory, financial, HR and experience documents on file, with how many live tenders use each.'}>
+        <Section id="repo-docs" eyebrow={live ? 'Standing documents' : 'Company documents'} title={live ? `Standing company documents · ${company.repository.length}` : 'Documents on file'} navLabel="Documents" summary={live ? undefined : <Pill tone="neutral">{company.repository.length} on file</Pill>} description={live ? 'The papers Kieth attaches to bids automatically: statutory, financial, HR and experience documents. The rest of what the company holds is in Search the vault.' : 'Statutory, financial, HR and experience documents on file, with how many live tenders use each.'}>
           {company.repository.length === 0 && (
             <EmptyState icon={<FileText size={20} />} title="No documents on file yet" body="Company documents will be listed here once they are added to the vault." />
           )}
@@ -423,6 +522,8 @@ export default function DocumentVault() {
         )}
         </div>
       </SectionProvider>
+      </div>
+      )}
     </div>
   )
 }

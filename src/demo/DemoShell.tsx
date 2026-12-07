@@ -15,7 +15,6 @@ const NAV: { to: string; label: string; end: boolean; liveOnly?: boolean }[] = [
   { to: DEMO_BASE, label: 'Command Center', end: true },
   { to: `${DEMO_BASE}/pipeline`, label: 'Pipeline', end: false },
   { to: `${DEMO_BASE}/vault`, label: 'Document Vault', end: false },
-  { to: `${DEMO_BASE}/archive`, label: 'Archive', end: false, liveOnly: true },
 ]
 
 // Keyboard focus: a solid brand outline (the soft ring token is too faint to see on its own).

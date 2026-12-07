@@ -385,20 +385,20 @@ export interface ArchiveOutage {
 
 const OUTAGE: Record<ArchiveOutageKind, { title: string; body: string }> = {
   unreachable: {
-    title: 'The archive is out of reach',
-    body: 'The archive database is reachable only on the office VPN. Connect to the VPN, then retry.',
+    title: 'The vault is out of reach',
+    body: 'The vault is reachable only on the office VPN. Connect to the VPN, then retry.',
   },
   'not-configured': {
-    title: 'Archive search is not set up yet',
-    body: 'This HIVE service has no archive connection configured. Once it is added, retry.',
+    title: 'Vault search is not set up yet',
+    body: 'This HIVE service has no vault connection configured. Once it is added, retry.',
   },
   guard: {
-    title: 'Archive search is paused for safety',
+    title: 'Vault search is paused for safety',
     body: 'HIVE could not find the list of restricted files it uses to keep salary records out of results, so it is not searching. Nothing has been shown.',
   },
   unsupported: {
-    title: 'This HIVE service has no archive search',
-    body: 'The service running now predates the archive. Update it, then retry.',
+    title: 'This HIVE service has no vault search',
+    body: 'The service running now predates the vault search. Update it, then retry.',
   },
 }
 
@@ -438,11 +438,11 @@ export interface ArchiveTransient {
 
 const TRANSIENT: Record<ArchiveTransient['kind'], { title: string; body: string }> = {
   timeout: {
-    title: 'The archive took too long to answer',
+    title: 'The vault took too long to answer',
     body: 'That search ran past the time limit. Try again, or narrow it with a filter or fewer words.',
   },
   busy: {
-    title: 'The archive is busy',
+    title: 'The vault is busy',
     body: 'Other searches are using it right now. Try again in a moment.',
   },
 }
@@ -461,8 +461,8 @@ export function transientFromError(status: number, message: string): ArchiveTran
 export function noteFromStatus(s: ArchiveStatus): string | null {
   if (!s.configured || !s.reachable || !s.reason) return null
   const r = s.reason.toLowerCase()
-  if (r.includes(ARCHIVE_DETAIL.timeout)) return 'The archive is answering slowly right now; searches may time out. Counts may be out of date.'
-  if (r.includes(ARCHIVE_DETAIL.busy)) return 'The archive is busy right now. Counts may be out of date; searches can be retried.'
+  if (r.includes(ARCHIVE_DETAIL.timeout)) return 'The vault is answering slowly right now; searches may time out. Counts may be out of date.'
+  if (r.includes(ARCHIVE_DETAIL.busy)) return 'The vault is busy right now. Counts may be out of date; searches can be retried.'
   return null
 }
 

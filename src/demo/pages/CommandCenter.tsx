@@ -23,7 +23,9 @@ import { CONNECTORS, SOURCE_META, WATCH_PROFILE } from '../data/feed'
 import { submissionDeadline } from '../data'
 import type { FeedItem } from '../data/types'
 import { useData } from '../data/useData'
+import { fmtCount, plural } from '../lib/archive'
 import { daysUntil, fmtDate, relTime } from '../lib/format'
+import { useArchiveOverview } from '../lib/useArchiveOverview'
 import { useRunFeed } from '../lib/runFeed'
 import { useDemoStore, type TenderStatus } from '../state/store'
 import AiOrb from '../ui/AiOrb'
@@ -391,14 +393,25 @@ function WatchProfile() {
 function ProfileHealth() {
   const { live, company, gaps } = useData()
   const p0 = gaps.missingCompanyDocuments.filter((d) => d.priority === 'P0').length
-  const total = company.repository.length
+  const overview = useArchiveOverview(live)
+  // Live: the vault is everything the company holds, read from the archive; the seeded count only when it cannot be reached.
+  const ready = overview.state === 'ready' ? overview : null
+  const total = ready ? ready.counts.files : company.repository.length
+  const pending = live && overview.state === 'loading'
   return (
     <div className="rounded-2xl border border-line bg-card p-4">
       <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-subtle">Company profile</div>
       <div className="mt-2 flex items-baseline gap-2">
-        <span className="text-2xl font-semibold tracking-tight text-fg">{total}</span>
-        <span className="text-xs text-fg-subtle">documents in the repository</span>
+        {pending ? (
+          <span className="ti-shimmer inline-block h-7 w-16 rounded" role="status" aria-label="Loading" />
+        ) : (
+          <span className="text-2xl font-semibold tracking-tight text-fg">{fmtCount(total)}</span>
+        )}
+        <span className="text-xs text-fg-subtle">
+          {pending || !live || ready ? 'documents in the vault' : 'standing company documents'}
+        </span>
       </div>
+      {ready && <div className="mt-0.5 text-xs text-fg-muted">{plural(ready.counts.tenders, 'past tender', 'past tenders')}</div>}
       <div className="mt-2 text-xs text-fg-muted">{company.legalName}</div>
       <div className="mt-0.5 text-xs text-fg-subtle">
         GSTIN <span className="font-mono">{company.gstin}</span>
@@ -616,7 +629,7 @@ export default function CommandCenter() {
         <StatTile
           label="Documents auto-attached"
           value={analyzed.length ? `${docs.have} / ${docs.total}` : <span className="text-fg-faint">—</span>}
-          hint={analyzed.length ? 'pulled from the repository, no uploads' : 'across analyzed tenders'}
+          hint={analyzed.length ? 'pulled from the vault, no uploads' : 'across analyzed tenders'}
           icon={<FileCheck size={16} />}
           tone="mint"
         />
