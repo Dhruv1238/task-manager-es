@@ -484,17 +484,6 @@ export default function CommandCenter() {
     return c
   }, [analyzed, getSummary])
 
-  const docs = useMemo(() => {
-    let have = 0
-    let total = 0
-    analyzed.forEach((b) => {
-      const s = getSummary(b.feed.id)
-      have += s ? s.docsReady : b.assessment.documentChecklist.filter((d) => d.status === 'Have').length
-      total += s ? s.docsTotal : b.assessment.documentChecklist.length
-    })
-    return { have, total }
-  }, [analyzed, getSummary])
-
   const nextDeadline = useMemo(() => {
     const upcoming = bundles
       .map((b) => ({ b, d: submissionDeadline(b) }))
@@ -585,7 +574,7 @@ export default function CommandCenter() {
       </div>
 
       {/* Stat tiles */}
-      <div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mt-8 grid gap-3 sm:grid-cols-3">
         {live ? (
           <StatTile
             label="Tenders"
@@ -625,20 +614,6 @@ export default function CommandCenter() {
           hint={analyzed.length ? `${analyzed.length} of ${tenders.length} analyzed` : 'No tender analyzed yet'}
           icon={<BadgeCheck size={16} />}
           tone="success"
-        />
-        <StatTile
-          // what the tender cell still has to do, not what happened by itself
-          label="Documents to arrange"
-          value={analyzed.length ? docs.total - docs.have : <span className="text-fg-faint">—</span>}
-          hint={
-            analyzed.length
-              ? docs.total - docs.have === 0
-                ? `all ${docs.total} ready from the vault`
-                : `${docs.have} of ${docs.total} already ready from the vault`
-              : 'across analyzed tenders'
-          }
-          icon={<FileCheck size={16} />}
-          tone={analyzed.length && docs.total - docs.have > 0 ? 'warn' : 'mint'}
         />
         <StatTile
           label="Next deadline"
