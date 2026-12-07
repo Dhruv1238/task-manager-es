@@ -627,11 +627,18 @@ export default function CommandCenter() {
           tone="success"
         />
         <StatTile
-          label="Documents auto-attached"
-          value={analyzed.length ? `${docs.have} / ${docs.total}` : <span className="text-fg-faint">—</span>}
-          hint={analyzed.length ? 'pulled from the vault, no uploads' : 'across analyzed tenders'}
+          // what the tender cell still has to do, not what happened by itself
+          label="Documents to arrange"
+          value={analyzed.length ? docs.total - docs.have : <span className="text-fg-faint">—</span>}
+          hint={
+            analyzed.length
+              ? docs.total - docs.have === 0
+                ? `all ${docs.total} ready from the vault`
+                : `${docs.have} of ${docs.total} already ready from the vault`
+              : 'across analyzed tenders'
+          }
           icon={<FileCheck size={16} />}
-          tone="mint"
+          tone={analyzed.length && docs.total - docs.have > 0 ? 'warn' : 'mint'}
         />
         <StatTile
           label="Next deadline"
