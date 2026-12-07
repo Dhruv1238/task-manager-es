@@ -130,26 +130,14 @@ describe('DocumentsTab', () => {
     expect(plain).not.toContain('· Generated in the pack')
   })
 
-  it("draws the team table in the bid pack preview from the picks, with print-fit lines only", () => {
+  it("live: the bid pack pane waits for the made file instead of drawing the team in the browser", () => {
     const b = withTeamRows
-    const listing = listingOf()
-    teamPicks.set(b.feed.id, listing.roles)
+    teamPicks.set(b.feed.id, listingOf().roles)
     const html = renderTab(live, 'pack', b)
-    const preview = html.slice(html.indexOf('Live preview'))
-    expect(preview).toContain('Proposed team')
-    expect(preview).toMatch(/<th[^>]*>Experience \(years\)<\/th>/)
-    expect(preview).toContain('Person P001')
-    expect(preview).toContain('Project Head cum Team Leader')
-    expect(preview).toContain('Senior Manager, Events')
-    expect(preview).toContain('MBA (Marketing)')
-    expect(preview).toContain('6+')
-    // nothing internal is printed: no warnings, reasons, bid history, confidence or links
-    for (const p of listing.roles.flatMap((r) => [...r.picks, ...r.alternatives])) {
-      for (const line of [...p.reasons, ...p.warnings, ...p.history.last.map((x) => x.tender), p.years.basis]) expect(preview).not.toContain(line)
-    }
-    expect(preview).not.toContain('Full staff record')
-    expect(preview).not.toContain('assets.example.com')
-    for (const [what, value] of Object.entries(SENSITIVE)) expect(html, what).not.toContain(value)
+    // the browser-drawn pages have no letterhead, so live mode never shows them as the pack
+    expect(html).toContain('data-file-wait=')
+    expect(html).not.toContain('Experience (years)')
+    expect(html).not.toContain('Full staff record')
   })
 })
 

@@ -361,11 +361,13 @@ describe('DocumentsTab', () => {
     }
   })
 
-  it('live, no file yet: the in-browser preview with Generate the bid pack', () => {
+  it('live, no file yet: a plain "No bid pack file yet" with Generate, never browser-drawn pages', () => {
     const html = renderTab(liveData(BUNDLES[0].feed.id, null), 'pack')
     expect(html).toContain('Generate the bid pack')
-    expect(html).toContain('Live preview')
-    expect(html.indexOf('Generate the bid pack')).toBeLessThan(html.indexOf('Live preview'))
+    expect(html).toContain('data-file-wait="none"')
+    expect(html).toContain('No bid pack file yet')
+    expect(html).not.toContain('Live preview')
+    expect(html).not.toContain('data-pack-key=')
   })
 
   it('live, with a file: the file instead of the preview, and the stale note after a change', () => {

@@ -24,6 +24,7 @@ import { submissionDeadline } from '../data'
 import type { FeedItem } from '../data/types'
 import { useData } from '../data/useData'
 import { daysUntil, fmtDate, relTime } from '../lib/format'
+import { useRunFeed } from '../lib/runFeed'
 import { useDemoStore, type TenderStatus } from '../state/store'
 import AiOrb from '../ui/AiOrb'
 import { Button, ButtonLink, Countdown, EmptyState, Pill, SourceBadge, StatTile, VerdictBadge } from '../ui/primitives'
@@ -92,6 +93,11 @@ function liveChip(
   if (summary.status === 'ingested')
     return { label: 'Uploaded · not analyzed yet', tone: 'info', action: 'Analyze with Kieth', run: true, scanning: false, failed: false }
   return null
+}
+
+/** Greeting by the viewer's local hour. */
+function greeting(hour: number): string {
+  return hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'
 }
 
 /** "1 tender" / "3 tenders". */
@@ -185,13 +191,13 @@ function FeedCard({ item, index }: { item: FeedItem; index: number }) {
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <SourceBadge source={item.source} />
+            {!live && <SourceBadge source={item.source} />}
             <span className="inline-flex min-w-0 max-w-[20rem]">
               <Pill tone="neutral" title={item.category}>
                 <span className="truncate">{item.category}</span>
               </Pill>
             </span>
-            <span className="text-[11px] text-fg-subtle">captured {relTime(item.source.capturedAt)}</span>
+            <span className="text-[11px] text-fg-subtle">{live ? 'uploaded' : 'captured'} {relTime(item.source.capturedAt)}</span>
           </div>
           <h3 className="mt-2.5 line-clamp-2 text-[15px] font-semibold leading-snug text-fg" title={item.title}>
             {item.title}
@@ -383,7 +389,7 @@ function WatchProfile() {
 }
 
 function ProfileHealth() {
-  const { company, gaps } = useData()
+  const { live, company, gaps } = useData()
   const p0 = gaps.missingCompanyDocuments.filter((d) => d.priority === 'P0').length
   const total = company.repository.length
   return (
@@ -401,7 +407,7 @@ function ProfileHealth() {
         <Pill tone="success" size="xs" dot>
           GST · PAN · audited FY26
         </Pill>
-        {p0 > 0 && (
+        {!live && p0 > 0 && (
           <Pill tone="danger" size="xs" dot>
             {count(p0, 'must-have document', 'must-have documents')} missing
           </Pill>
@@ -418,7 +424,9 @@ export default function CommandCenter() {
   const store = useDemoStore()
   const navigate = useNavigate()
   const toast = useToast()
-  const { live, feed, bundles, getBundle, getSummary, refresh } = useData()
+  const { live, getBundle, getSummary, refresh } = useData()
+  // Live: only tenders that have actually been run; every count below reads this one list.
+  const { feed, bundles } = useRunFeed()
   const [scanning, setScanning] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [filter, setFilter] = useState<FeedFilter>('all')
@@ -431,7 +439,7 @@ export default function CommandCenter() {
       refresh().finally(() => {
         if (cancelled) return
         setScanning(false)
-        toast('Feed refreshed from HIVE.', 'ok')
+        toast('Refreshed.', 'ok')
       })
       return () => {
         cancelled = true
@@ -512,11 +520,18 @@ export default function CommandCenter() {
             <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-brand">
               HIVE · Command Center
             </div>
-            <h1 className="mt-1 text-3xl font-semibold tracking-tight text-fg">Good morning, Tender Cell.</h1>
+            <h1 className="mt-1 text-3xl font-semibold tracking-tight text-fg">
+              {live ? greeting(new Date().getHours()) : 'Good morning'}, Tender Cell.
+            </h1>
             <p className="mt-1.5 max-w-2xl text-sm text-fg-muted">
-              Kieth scanned {CONNECTORS.length} sources overnight.{' '}
-              {feed.length === 0 ? (
-                <span className="text-fg">Nothing in the feed yet.</span>
+              {!live && <>Kieth scanned {CONNECTORS.length} sources overnight. </>}
+              {live && feed.length > 0 ? (
+                <>
+                  <span className="text-fg">{count(tenders.length, 'tender', 'tenders')}</span> analyzed or in progress ·{' '}
+                  {urgent} {urgent === 1 ? 'closes' : 'close'} within two weeks.
+                </>
+              ) : feed.length === 0 ? (
+                <span className="text-fg">{live ? 'Upload an RFP and Kieth will read it and prepare the bid.' : 'Nothing in the feed yet.'}</span>
               ) : (
                 <>
                   <span className="text-fg">
@@ -539,7 +554,7 @@ export default function CommandCenter() {
           )}
           <Button variant="secondary" onClick={() => setScanning(true)} disabled={scanning}>
             <RefreshCw size={15} className={scanning ? 'animate-spin' : ''} />
-            {live ? (scanning ? 'Refreshing…' : 'Refresh feed') : scanning ? 'Scanning sources…' : 'Re-scan sources'}
+            {live ? (scanning ? 'Refreshing…' : 'Refresh') : scanning ? 'Scanning sources…' : 'Re-scan sources'}
           </Button>
           {live && (
             <Button variant={firstNew ? 'secondary' : 'primary'} onClick={() => setUploading(true)}>
@@ -558,13 +573,23 @@ export default function CommandCenter() {
 
       {/* Stat tiles */}
       <div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatTile
-          label="Relevant this week"
-          value={`${tenders.length} + ${enquiries.length}`}
-          hint={`${count(tenders.length, 'tender', 'tenders')} · ${count(enquiries.length, 'inbox enquiry', 'inbox enquiries')}`}
-          icon={<Inbox size={16} />}
-          tone="brandtone"
-        />
+        {live ? (
+          <StatTile
+            label="Tenders"
+            value={tenders.length}
+            hint={`${urgent} closing within two weeks`}
+            icon={<Inbox size={16} />}
+            tone="brandtone"
+          />
+        ) : (
+          <StatTile
+            label="Relevant this week"
+            value={`${tenders.length} + ${enquiries.length}`}
+            hint={`${count(tenders.length, 'tender', 'tenders')} · ${count(enquiries.length, 'inbox enquiry', 'inbox enquiries')}`}
+            icon={<Inbox size={16} />}
+            tone="brandtone"
+          />
+        )}
         <StatTile
           label="Decisions"
           value={
@@ -620,12 +645,12 @@ export default function CommandCenter() {
           <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-fg">
               <Satellite size={15} className="text-brand" aria-hidden />
-              Inbound feed
+              {live ? 'Tenders' : 'Inbound feed'}
               <span className="text-xs font-normal text-fg-subtle">
                 {shown.length === feed.length ? feed.length : `${shown.length} of ${feed.length}`}
               </span>
             </h2>
-            <span className="text-xs text-fg-subtle">Ranked by relevance · newest capture first</span>
+            {!live && <span className="text-xs text-fg-subtle">Ranked by relevance · newest capture first</span>}
           </div>
           {showFilters && (
             <div role="group" aria-label="Filter the feed" className="mb-3 flex flex-wrap gap-1.5">
@@ -675,10 +700,10 @@ export default function CommandCenter() {
           {feed.length === 0 ? (
             <EmptyState
               icon={<Inbox size={22} />}
-              title="No tenders yet"
+              title={live ? 'No tenders analyzed yet' : 'No tenders yet'}
               body={
                 live
-                  ? 'Use "Upload an RFP" above to add the first one.'
+                  ? 'Choose "Upload an RFP" above. Kieth reads it and prepares the eligibility report and bid pack.'
                   : 'Nothing matches the watch profile right now. Re-scan the sources to check again.'
               }
             />
@@ -692,8 +717,8 @@ export default function CommandCenter() {
         </section>
 
         <aside className="space-y-4">
-          <SourcesPanel scanning={scanning} />
-          <WatchProfile />
+          {!live && <SourcesPanel scanning={scanning} />}
+          {!live && <WatchProfile />}
           <ProfileHealth />
         </aside>
       </div>

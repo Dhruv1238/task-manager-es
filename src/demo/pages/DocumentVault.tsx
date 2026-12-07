@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Building2, Database, FileText, Landmark, ScrollText, ShieldAlert, TriangleAlert } from 'lucide-react'
 import { useData } from '../data/useData'
+import { useRunFeed } from '../lib/runFeed'
 import { fmtDate, fmtInr, fmtLakhs } from '../lib/format'
 import { Clamp, EmptyState, Pill, Row, Section, StatTile, TableWrap } from '../ui/primitives'
 import { TD, TH, type Tone } from '../ui/tones'
@@ -51,6 +52,23 @@ function askedBy(raw: string): { tender: string; where: string } {
   return m ? { tender: m[1].toUpperCase(), where: m[2] } : { tender: '', where: raw }
 }
 
+/**
+ * Live mode: a document note as a client would read it. The notes were written for the team and
+ * carry remarks about the state of a paper ("undated", "scanned images", "self-declared"); those
+ * sentences are dropped and the facts (what the document is, its scope and counts) stay.
+ */
+function plainNote(raw: string): string {
+  const internal = /undated|no udin|scanned|garbled|ocr\b|cannot be read|not readable|unsigned|reissue|before submission/i
+  const kept = raw
+    .split(/(?<=\.)\s+/)
+    .filter((sentence) => !internal.test(sentence))
+    .join(' ')
+  return kept.replace(/\bSelf-declared (list|register)\b/i, 'List').replace(/^list of/, 'List of').trim()
+}
+
+/** A date cell worth showing: the "—" and "Undated" placeholders are left out in live mode. */
+const hasDate = (v: string | undefined | null): v is string => Boolean(v) && !/^(—|-|undated|n\/a)$/i.test((v ?? '').trim())
+
 const SUBHEAD = 'text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle'
 /** First cell of a table row: same box as TD, but in the full text colour so the row's name leads. */
 const TD_LEAD = 'px-3 py-2.5 align-top text-sm font-medium text-fg'
@@ -58,7 +76,8 @@ const CHIP =
   'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring'
 
 export default function DocumentVault() {
-  const { bundles, company, experience, gaps } = useData()
+  const { live, company, experience, gaps } = useData()
+  const { bundles } = useRunFeed()
   const usage = new Map<string, number>()
   bundles.forEach((b) => {
     new Set(b.assessment.documentChecklist.map((d) => d.repositoryId).filter((x): x is string => Boolean(x))).forEach((rid) =>
@@ -76,8 +95,8 @@ export default function DocumentVault() {
       <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-brand">Document Vault</div>
       <h1 className="mt-1 break-words text-3xl font-semibold tracking-tight text-fg">{company.legalName}</h1>
       <p className="mt-1.5 max-w-3xl text-sm text-fg-muted">
-        One company profile for every bid. Kieth attaches documents from here, checks their validity dates, and
-        tells you what a tender needs that the vault does not hold yet.
+        One company profile for every bid. Kieth attaches documents from here and checks their validity dates{live ? '.' : `, and
+        tells you what a tender needs that the vault does not hold yet.`}
       </p>
       <div className="mt-3 flex flex-wrap gap-1.5">
         <Pill tone="neutral">CIN {company.cin}</Pill>
@@ -85,11 +104,11 @@ export default function DocumentVault() {
         <Pill tone="neutral">GSTIN {company.gstin}</Pill>
       </div>
 
-      <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatTile label="Documents on file" value={company.repository.length} hint={scanned ? `${scanned} scanned ${scanned === 1 ? 'image' : 'images'}, text not readable` : 'all with readable text'} icon={<Database size={16} />} tone="brandtone" />
+      <div className={`mt-6 grid gap-3 sm:grid-cols-2 ${live ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}`}>
+        <StatTile label="Documents on file" value={company.repository.length} hint={live ? 'statutory, financial, HR and experience' : scanned ? `${scanned} scanned ${scanned === 1 ? 'image' : 'images'}, text not readable` : 'all with readable text'} icon={<Database size={16} />} tone="brandtone" />
         <StatTile label={`Revenue FY ${latest?.fy ?? ''}`} value={fmtLakhs(latest?.revenueFromOperationsLakhs)} hint={`PAT ${fmtLakhs(latest?.profitAfterTaxLakhs)} · net worth ${fmtLakhs(latest?.netWorthLakhs)}`} icon={<Landmark size={16} />} tone="mint" />
         <StatTile label="Work orders on record" value={experience.overall.count} hint={`${experience.overall.distinctClients} clients · ${experience.overall.fyRange}`} icon={<ScrollText size={16} />} tone="info" />
-        <StatTile label="Must-have gaps" value={p0.length} hint="needed by most tenders, not on file" icon={<ShieldAlert size={16} />} tone={p0.length ? 'danger' : 'success'} />
+        {!live && <StatTile label="Must-have gaps" value={p0.length} hint="needed by most tenders, not on file" icon={<ShieldAlert size={16} />} tone={p0.length ? 'danger' : 'success'} />}
       </div>
 
       <SectionProvider>
@@ -116,7 +135,7 @@ export default function DocumentVault() {
               </ul>
             </div>
             <div className="rounded-xl border border-line-subtle bg-fill-1 p-4 md:col-span-2">
-              <div className={SUBHEAD}>Capabilities the company certifies</div>
+              <div className={SUBHEAD}>{live ? 'Capabilities' : 'Capabilities the company certifies'}</div>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {company.capabilities.map((c) => (
                   <Pill key={c} tone="brandtone" size="xs" title={c}>
@@ -135,13 +154,14 @@ export default function DocumentVault() {
           </div>
         </Section>
 
-        <Section id="repo-docs" eyebrow="Company documents" title="Documents on file" navLabel="Documents" summary={<Pill tone="neutral">{company.repository.length} on file</Pill>} description="Statutory, financial, HR and experience documents on file, with how many live tenders use each.">
+        <Section id="repo-docs" eyebrow="Company documents" title="Documents on file" navLabel="Documents" summary={<Pill tone="neutral">{company.repository.length} on file</Pill>} description={live ? 'Statutory, financial, HR and experience documents on file.' : 'Statutory, financial, HR and experience documents on file, with how many live tenders use each.'}>
           {company.repository.length === 0 && (
             <EmptyState icon={<FileText size={20} />} title="No documents on file yet" body="Company documents will be listed here once they are added to the vault." />
           )}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {company.repository.map((r) => {
               const used = usage.get(r.id) ?? 0
+              const note = live ? plainNote(r.notes ?? '') : r.notes
               return (
                 <div key={r.id} className="flex flex-col rounded-xl border border-line-subtle bg-fill-1 p-4">
                   <div className="flex items-start justify-between gap-2">
@@ -157,20 +177,30 @@ export default function DocumentVault() {
                     {r.file}
                   </div>
                   <dl className="mt-2.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
-                    <dt className="text-fg-subtle">Issued</dt>
-                    <dd className="text-fg-muted">{fmtDate(r.issuedOn)}</dd>
-                    <dt className="text-fg-subtle">Valid till</dt>
-                    <dd className="text-fg-muted">{fmtDate(r.validTill)}</dd>
+                    {(!live || hasDate(r.issuedOn)) && (
+                      <>
+                        <dt className="text-fg-subtle">Issued</dt>
+                        <dd className="text-fg-muted">{fmtDate(r.issuedOn)}</dd>
+                      </>
+                    )}
+                    {(!live || hasDate(r.validTill)) && (
+                      <>
+                        <dt className="text-fg-subtle">Valid till</dt>
+                        <dd className="text-fg-muted">{fmtDate(r.validTill)}</dd>
+                      </>
+                    )}
                     <dt className="text-fg-subtle">Pages</dt>
                     <dd className="text-fg-muted">{r.pages}</dd>
                   </dl>
-                  {r.notes && <div className="mt-2 line-clamp-5 text-xs leading-snug text-fg-subtle" title={r.notes}>{r.notes}</div>}
+                  {note && <div className="mt-2 line-clamp-5 text-xs leading-snug text-fg-subtle" title={note}>{note}</div>}
                   <div className="mt-auto pt-3">
                     <div className="flex flex-wrap items-center gap-1.5 border-t border-line-subtle pt-2.5">
-                      <Pill tone={used ? 'success' : 'neutral'} size="xs">
-                        {used ? `Used in ${used} tender${used > 1 ? 's' : ''}` : 'Not used yet'}
-                      </Pill>
-                      {!r.extractable && (
+                      {(!live || used > 0) && (
+                        <Pill tone={used ? 'success' : 'neutral'} size="xs">
+                          {used ? `Used in ${used} tender${used > 1 ? 's' : ''}` : 'Not used yet'}
+                        </Pill>
+                      )}
+                      {!live && !r.extractable && (
                         <Pill tone="orange" size="xs" title="Scanned image: the text in this file cannot be read or searched">
                           <TriangleAlert size={10} />
                           Scanned image
@@ -184,7 +214,7 @@ export default function DocumentVault() {
           </div>
         </Section>
 
-        <Section id="financials" eyebrow="Financials" title="Audited statements" navLabel="Financials" summary={<Pill tone="mint">{company.financials.length} {company.financials.length === 1 ? 'year' : 'years'}</Pill>} description={company.turnoverCertificate.note}>
+        <Section id="financials" eyebrow="Financials" title="Audited statements" navLabel="Financials" summary={<Pill tone="mint">{company.financials.length} {company.financials.length === 1 ? 'year' : 'years'}</Pill>} description={live ? `CA turnover certificate by ${company.turnoverCertificate.issuedBy}, covering FY ${company.turnoverCertificate.coversFYs.join(', ')}.` : company.turnoverCertificate.note}>
           <TableWrap>
             <thead className="bg-fill-1">
               <tr>
@@ -194,7 +224,7 @@ export default function DocumentVault() {
                 <th className={TH} title="Profit before tax">PBT</th>
                 <th className={TH} title="Profit after tax">PAT</th>
                 <th className={TH}>Net worth</th>
-                <th className={TH} title="How reliably the figure could be read from the audited statements">Confidence</th>
+                {!live && <th className={TH} title="How reliably the figure could be read from the audited statements">Confidence</th>}
               </tr>
             </thead>
             <tbody>
@@ -206,11 +236,13 @@ export default function DocumentVault() {
                   <td className={`${TD} font-mono text-xs`}>{fmtLakhs(f.profitBeforeTaxLakhs)}</td>
                   <td className={`${TD} font-mono text-xs`}>{fmtLakhs(f.profitAfterTaxLakhs)}</td>
                   <td className={`${TD} font-mono text-xs`}>{fmtLakhs(f.netWorthLakhs)}</td>
-                  <td className={TD}>
-                    <Pill tone={f.confidence === 'high' ? 'success' : f.confidence === 'medium' ? 'warn' : 'danger'} size="xs" dot className="capitalize">
-                      {f.confidence}
-                    </Pill>
-                  </td>
+                  {!live && (
+                    <td className={TD}>
+                      <Pill tone={f.confidence === 'high' ? 'success' : f.confidence === 'medium' ? 'warn' : 'danger'} size="xs" dot className="capitalize">
+                        {f.confidence}
+                      </Pill>
+                    </td>
+                  )}
                 </Row>
               ))}
             </tbody>
@@ -223,7 +255,7 @@ export default function DocumentVault() {
           </div>
         </Section>
 
-        <Section id="experience" eyebrow="Experience" title="Work orders by category" navLabel="Experience" summary={<Pill tone="brandtone">{experience.overall.count} orders</Pill>} description={`${experience.overall.count} orders · ${fmtInr(experience.overall.totalInr)} total where values are stated · ${experience.overall.govtShare}`}>
+        <Section id="experience" eyebrow="Experience" title="Work orders by category" navLabel="Experience" summary={<Pill tone="brandtone">{experience.overall.count} orders</Pill>} description={`${experience.overall.count} orders · ${fmtInr(experience.overall.totalInr)} total where values are stated${live ? '' : ` · ${experience.overall.govtShare}`}`}>
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
             {experience.categories.map((c) => (
               <div key={c.category} className="rounded-xl border border-line-subtle bg-fill-1 p-4">
@@ -233,7 +265,7 @@ export default function DocumentVault() {
                 <div className="mt-2 break-words text-xs text-fg-muted">
                   Largest: {fmtInr(c.aggregates.largestInr)} <span className="text-fg-subtle">· {c.aggregates.largestClient}</span>
                 </div>
-                <Pill tone={c.aggregates.withCompletionCertificate ? 'success' : 'warn'} size="xs" className="mt-2">
+                <Pill tone={c.aggregates.withCompletionCertificate ? 'success' : live ? 'neutral' : 'warn'} size="xs" className="mt-2">
                   {c.aggregates.withCompletionCertificate} with completion certificate
                 </Pill>
               </div>
@@ -251,6 +283,7 @@ export default function DocumentVault() {
           </div>
         </Section>
 
+        {!live && (
         <Section
           id="gaps"
           eyebrow="Profile completeness"
@@ -387,6 +420,7 @@ export default function DocumentVault() {
             </ul>
           </div>
         </Section>
+        )}
         </div>
       </SectionProvider>
     </div>

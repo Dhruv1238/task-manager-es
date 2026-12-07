@@ -69,7 +69,7 @@ import { SubmitStrip } from '../live/SubmitStrip'
 import type { RowDoc } from '../live/checklist'
 import { useAuthoring } from '../live/authoring'
 import { PackDownloads } from '../live/PackDownloads'
-import { ItemFilePages, LivePackView } from '../live/PackFile'
+import { ItemFilePages, LiveFilePane, LivePackView } from '../live/PackFile'
 import { usePackFile } from '../live/packFileState'
 import { usePackEdits, type PackEditsApi } from '../live/packEdits'
 import { EditedTag, ROW_BUTTON_PLAIN, ROW_BUTTON_STRONG, WordEditControls } from '../live/WordEdit'
@@ -838,10 +838,8 @@ function ListView({
                 </p>
               )}
               {live ? (
-                // Live: the part's real pages from the made file; the in-browser preview until there is one.
-                <ItemFilePages slug={id} itemKey={previewItem.key}>
-                  <SinglePreview ctx={ctx} paged={shownPaged} total={packed ? ctx.total : shownPaged.end} />
-                </ItemFilePages>
+                // Live: the part's real pages from the made file, or a loader until there are some.
+                <ItemFilePages slug={id} itemKey={previewItem.key} />
               ) : (
                 <SinglePreview ctx={ctx} paged={shownPaged} total={packed ? ctx.total : shownPaged.end} />
               )}
@@ -1279,21 +1277,28 @@ function PackView({
         <div className="flex h-[80vh] min-h-0 flex-col overflow-hidden rounded-2xl border border-line bg-card lg:h-[calc(100vh-8.25rem)]">
           <div className="flex flex-wrap items-center gap-2 border-b border-line-subtle px-4 py-2.5">
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-semibold text-fg">Live preview</div>
+              <div className="text-sm font-semibold text-fg">{live ? 'The bid pack file' : 'Live preview'}</div>
               <div className="truncate font-mono text-[11px] text-fg-subtle">{fileName}.pdf</div>
             </div>
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => onPrint({ kind: 'word', filename: fileName })} title="Download an editable Word copy">
-              <Download size={13} />
-              Word
-            </Button>
-            <Button size="sm" variant="primary" disabled={busy} onClick={() => onPrint({ kind: 'print', filename: fileName })} title="Print, or choose Save as PDF">
-              <Printer size={13} />
-              Print / PDF
-            </Button>
+            {/* live: the made files are downloaded from the top of the tab (the browser print has no letterhead) */}
+            {!live && (
+              <>
+                <Button size="sm" variant="secondary" disabled={busy} onClick={() => onPrint({ kind: 'word', filename: fileName })} title="Download an editable Word copy">
+                  <Download size={13} />
+                  Word
+                </Button>
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => onPrint({ kind: 'print', filename: fileName })} title="Print, or choose Save as PDF">
+                  <Printer size={13} />
+                  Print / PDF
+                </Button>
+              </>
+            )}
           </div>
           <div ref={paneRef} className="scrollbar-themed relative min-h-0 flex-1 overflow-y-auto bg-fill-2 p-4">
-            <div ref={scaleRef} className="flex flex-col items-center gap-4">
-              {shown.paged.map((p) => (
+            {/* Live: only the made file's pages (with the letterhead), else a loader; never browser-drawn pages. */}
+            {live && <LiveFilePane slug={id} focus={focus} />}
+            <div ref={scaleRef} className="flex flex-col items-center gap-4" hidden={live}>
+              {!live && shown.paged.map((p) => (
                 <div
                   key={p.item.key}
                   data-pack-key={p.item.key}

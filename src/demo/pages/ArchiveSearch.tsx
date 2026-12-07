@@ -42,6 +42,7 @@ import {
   normalizeArchiveStatus,
   normalizeFacets,
   normalizeQuery,
+  mergeSameText,
   normalizeSearchResult,
   noteFromStatus,
   outageFromError,
@@ -759,11 +760,13 @@ export function Results({
 
   const withheld = withheldLabel(data.withheld)
   const canMore = !searching && data.hits.length >= k && k < ARCHIVE_K_MAX
+  // the same passage copied into two files is listed once, with both places under it
+  const hits = mergeSameText(data.hits)
   return (
     <div aria-busy={searching}>
       <div className="flex min-h-6 flex-wrap items-center gap-x-2.5 gap-y-1.5" role="status" aria-live="polite">
         <span className="text-sm text-fg">
-          <span className="font-semibold">{resultCountLabel(data.hits.length, k)}</span>
+          <span className="font-semibold">{resultCountLabel(hits.length, data.hits.length >= k ? hits.length : Infinity)}</span>
           <span className="text-fg-muted"> for “{data.query}”</span>
         </span>
         <Pill tone="brandtone" size="xs" title={searchKindHint(data.search)}>
@@ -803,7 +806,7 @@ export function Results({
         />
       ) : (
         <ol className={`mt-3 space-y-3 transition-opacity ${searching ? 'opacity-60' : ''}`}>
-          {data.hits.map((hit, i) => (
+          {hits.map((hit, i) => (
             <li key={hit.textHash || i}>
               <ResultCard hit={hit} query={data.query} categoryLabel={categoryLabel} />
             </li>

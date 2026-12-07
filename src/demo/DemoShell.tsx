@@ -167,7 +167,8 @@ export default function DemoShell({ children }: { children: ReactNode }) {
               {/* The speed only drives the scripted walkthrough; a live run takes as long as it takes. */}
               {!live && <SpeedToggle />}
               <ThemeToggle />
-              <ResetButton live={live} />
+              {/* The walkthrough's reset. Live: it would only clear this browser's saved choices, which reads as "wipe the data". */}
+              {!live && <ResetButton live={live} />}
             </div>
           </div>
           <nav aria-label="Main" className="mx-auto flex max-w-7xl items-center gap-1 overflow-x-auto px-4 pb-2 md:hidden">

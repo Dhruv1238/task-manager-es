@@ -3,8 +3,6 @@ import { useNavigate } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { FileText, FileUp, LoaderCircle, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { uploadTender } from '../api/client'
-import { SOURCE_META } from '../data/feed'
-import type { SourcePlatform } from '../data/types'
 import { useData } from '../data/useData'
 import { DEMO_BASE } from '../routes'
 import { Button } from '../ui/primitives'
@@ -13,7 +11,6 @@ import { useToast } from '../ui/useToast'
 /** The service rejects anything larger (413) and more than this many files (422). */
 const MAX_BYTES = 32 * 1024 * 1024
 const MAX_FILES = 12
-const PLATFORMS = Object.keys(SOURCE_META) as SourcePlatform[]
 const ACCEPT = 'application/pdf,.pdf,.xlsx,.xlsm,.xls,.docx'
 
 function isSupported(file: File): boolean {
@@ -53,7 +50,6 @@ function Dialog({ onClose }: { onClose: () => void }) {
   const formRef = useRef<HTMLFormElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const [files, setFiles] = useState<File[]>([])
-  const [platform, setPlatform] = useState<SourcePlatform>('cppp')
   const [title, setTitle] = useState('')
   /** Category ids the person tags the tender with; stored for comparison only, never sent to Kieth. */
   const [picked, setPicked] = useState<string[]>([])
@@ -136,7 +132,8 @@ function Dialog({ onClose }: { onClose: () => void }) {
     setError(null)
     try {
       const res = await uploadTender(files, {
-        platform,
+        // The service still files an upload under a platform; the demo no longer asks for one.
+        platform: 'cppp',
         title: title.trim() || undefined,
         categories: picked.length ? picked : undefined,
         autorun: true,
@@ -261,22 +258,7 @@ function Dialog({ onClose }: { onClose: () => void }) {
           </ul>
         )}
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          <label className="block">
-            <span className={fieldLabel}>Where it was published</span>
-            <select
-              value={platform}
-              onChange={(e) => setPlatform(e.target.value as SourcePlatform)}
-              disabled={busy}
-              className={field}
-            >
-              {PLATFORMS.map((p) => (
-                <option key={p} value={p}>
-                  {SOURCE_META[p].label}
-                </option>
-              ))}
-            </select>
-          </label>
+        <div className="mt-4">
           <label className="block">
             <span className={fieldLabel}>
               Title <span className="normal-case tracking-normal text-fg-subtle">· optional</span>
@@ -290,7 +272,6 @@ function Dialog({ onClose }: { onClose: () => void }) {
             />
           </label>
         </div>
-        <div className="mt-1.5 text-[11px] text-fg-subtle">{SOURCE_META[platform].description}</div>
 
         {options.length > 0 && (
           <fieldset className="mt-4" disabled={busy}>

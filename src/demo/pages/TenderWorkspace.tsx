@@ -221,7 +221,7 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
         <div className="min-w-0">
           {/* One line of labels: a long reference or category is cut with the full text on hover. */}
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <SourceBadge source={feed.source} className="shrink-0" />
+            {!live && <SourceBadge source={feed.source} className="shrink-0" />}
             {refLabel(feed.referenceNo) && (
               <span className="min-w-0 max-w-full truncate font-mono text-xs text-fg-subtle sm:max-w-md" title={feed.referenceNo}>
                 {refLabel(feed.referenceNo)}

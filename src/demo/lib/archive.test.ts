@@ -18,6 +18,7 @@ import {
   normalizeArchiveStatus,
   normalizeFacets,
   normalizeQuery,
+  mergeSameText,
   normalizeSearchResult,
   noteFromStatus,
   outageFromError,
@@ -456,5 +457,27 @@ describe('defensive reads', () => {
     const r = normalizeSearchResult({ hits: [{ text: 't', sources: [{ fileName: 'a.pdf', role: 'empanelment' }] }] }, 'q')
     expect(r.hits[0].sources[0].roleLabel).toBe('Empanelment letter')
     expect(r.hits[0].sources[0].tenderCategories).toEqual([])
+  })
+})
+
+
+describe('mergeSameText', () => {
+  const src = (sha256: string, startPage: number) => ({ sha256, startPage }) as never
+  const hit = (text: string, sources: never[], extra: object = {}) => ({ textHash: text, text, score: 1, lexicalRank: null, vectorRank: 1, moreSources: 0, sources, ...extra })
+  it('lists a passage copied into two files once, with both places, and keeps the order', () => {
+    const out = mergeSameText([
+      hit('Minimum 2 years of experience\nin social media', [src('a', 71)]),
+      hit('Something else', [src('c', 1)]),
+      hit('minimum 2 years of  experience in social media ', [src('b', 154), src('a', 71)], { moreSources: 2, lexicalRank: 4 }),
+    ])
+    expect(out.map((h) => h.text)).toEqual(['Minimum 2 years of experience\nin social media', 'Something else'])
+    expect(out[0].sources.map((s) => s.sha256)).toEqual(['a', 'b'])
+    expect(out[0].moreSources).toBe(2)
+    expect(out[0].lexicalRank).toBe(4)
+  })
+  it('leaves different passages alone and does not change its input', () => {
+    const input = [hit('one', [src('a', 1)]), hit('two', [src('a', 2)])]
+    expect(mergeSameText(input)).toHaveLength(2)
+    expect(input[0].sources).toHaveLength(1)
   })
 })

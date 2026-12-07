@@ -547,6 +547,29 @@ function normalizeSource(v: unknown): ArchiveSource | null {
   }
 }
 
+/**
+ * Hits whose passage reads the same (the same clause copied into two files, differing only in
+ * spacing or letter case) shown once: the best-ranked one stays and takes the others' places, so a
+ * result list does not repeat itself. Order is kept.
+ */
+export function mergeSameText(hits: readonly ArchiveHit[]): ArchiveHit[] {
+  const byText = new Map<string, ArchiveHit>()
+  for (const hit of hits) {
+    const key = hit.text.replace(/\s+/g, ' ').trim().toLowerCase()
+    const kept = byText.get(key)
+    if (!kept) {
+      byText.set(key, { ...hit, sources: [...hit.sources] })
+      continue
+    }
+    const seen = new Set(kept.sources.map((s) => `${s.sha256}:${s.startPage ?? ''}`))
+    for (const s of hit.sources) if (!seen.has(`${s.sha256}:${s.startPage ?? ''}`)) kept.sources.push(s)
+    kept.moreSources += hit.moreSources
+    kept.lexicalRank ??= hit.lexicalRank
+    kept.vectorRank ??= hit.vectorRank
+  }
+  return [...byText.values()]
+}
+
 /** A search answer with malformed hits / sources dropped; `query` falls back to what was sent. */
 export function normalizeSearchResult(v: unknown, sentQuery: string): ArchiveSearchResult {
   const r = obj(v) ?? {}

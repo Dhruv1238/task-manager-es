@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, FileCheck2, FileClock, FileDown, Layers, ListOrdered, LoaderCircle, RefreshCw, TriangleAlert } from 'lucide-react'
+import { ChevronDown, FileCheck2, FileClock, FileDown, FileText, Layers, ListOrdered, LoaderCircle, RefreshCw, TriangleAlert } from 'lucide-react'
 import { packFileUrl } from '../api/client'
 import { useData } from '../data/useData'
 import { PAGE_H, PAGE_W, usePaneScale } from '../pack/useScale'
@@ -576,7 +576,7 @@ export function PackFilePages({ slug, pdf, focusKey = null }: { slug: string; pd
  * document looks exactly as it does in the bid pack. `children` (the in-browser preview) shows when
  * there is no file yet or the file does not hold this part.
  */
-export function ItemFilePages({ slug, itemKey, children }: { slug: string; itemKey: string; children: ReactNode }) {
+export function ItemFilePages({ slug, itemKey }: { slug: string; itemKey: string }) {
   const file = usePackFile(slug)
   // The wrapper is always there, so the pane is measured from the first paint, file or not.
   const [ref, scale] = usePaneScale<HTMLDivElement>()
@@ -588,7 +588,8 @@ export function ItemFilePages({ slug, itemKey, children }: { slug: string; itemK
         // a file made again starts over: no failure of the old file's pictures is carried along
         <ItemPagesOfFile key={pdf.documentId} slug={slug} pdf={pdf} startPage={row.startPage} endPage={row.endPage} scale={scale} stale={file.stale} />
       ) : (
-        children
+        // no file with this document's pages yet: wait for it, never pages drawn in the browser
+        <FileWait slug={slug} what="document" />
       )}
     </div>
   )
@@ -656,4 +657,53 @@ export function LivePackView({ slug, focus = null, children }: { slug: string; f
       {pdf && shown === 'file' ? <PackFilePages key={pdf.documentId} slug={slug} pdf={pdf} focusKey={focus} /> : children}
     </div>
   )
+}
+
+/**
+ * Live mode, where pages would show but the bid pack file is not there to show them (not made yet,
+ * being made, or out of date): a loader or a plain message, never pages drawn in the browser. Those
+ * have no letterhead and are not what the file will hold, so they are never passed off as the pack.
+ */
+export function FileWait({ slug, what = 'pack' }: { slug: string; what?: 'pack' | 'document' }) {
+  const file = usePackFile(slug)
+  const made = Boolean(file.pdf && file.pdf.pages > 0)
+  const busy = file.busy
+  const title = busy
+    ? made
+      ? 'Updating the bid pack file…'
+      : 'Making the bid pack file…'
+    : made
+      ? 'The bid pack file is out of date'
+      : 'No bid pack file yet'
+  const line = busy
+    ? 'Its pages show here as soon as it is ready, letterhead and all. This takes about a minute.'
+    : made
+      ? `The pack changed since the file was made. Update it to see ${what === 'pack' ? 'the pages' : 'this document'} as they will print.`
+      : `Make the file to see ${what === 'pack' ? 'its pages' : "this document's pages"} as they will print.`
+  return (
+    <div data-file-wait={busy ? 'busy' : made ? 'stale' : 'none'} role="status" className="flex min-h-[320px] flex-col items-center justify-center gap-3 px-6 py-10 text-center">
+      {busy ? (
+        <LoaderCircle size={28} aria-hidden className="animate-spin text-brand" />
+      ) : (
+        <FileText size={28} aria-hidden className="text-fg-faint" />
+      )}
+      <div className="text-sm font-semibold text-fg">{title}</div>
+      <p className="max-w-sm text-xs leading-relaxed text-fg-muted">{line}</p>
+      {!busy && (
+        // the document pane's header already has the document's main action: this one stays secondary there
+        <Button size="sm" variant={what === 'pack' ? 'primary' : 'secondary'} onClick={() => void file.regenerate()}>
+          <RefreshCw size={13} aria-hidden />
+          {made ? 'Update the file' : 'Generate the bid pack'}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/** Live mode's page pane in Arrange: the made file when it matches the pack, else `FileWait`. */
+export function LiveFilePane({ slug, focus = null }: { slug: string; focus?: string | null }) {
+  const file = usePackFile(slug)
+  const pdf = file.pdf && file.pdf.pages > 0 ? file.pdf : null
+  if (!pdf || file.stale || file.busy) return <FileWait slug={slug} />
+  return <PackFilePages key={pdf.documentId} slug={slug} pdf={pdf} focusKey={focus} />
 }

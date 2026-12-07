@@ -5,6 +5,7 @@ import { isRunActive, type TenderSummary } from '../api/types'
 import { submissionDeadline } from '../data'
 import type { FeedItem, TenderBundle } from '../data/types'
 import { useData } from '../data/useData'
+import { useRunFeed } from '../lib/runFeed'
 import { useDemoStore, type TenderStatus } from '../state/store'
 import { Countdown, Pill, SourceBadge, StatTile, VerdictBadge } from '../ui/primitives'
 import { DOT, type Tone } from '../ui/tones'
@@ -54,8 +55,7 @@ function PendingCard({ feed, chip, error }: { feed: FeedItem; chip: { label: str
         className={`relative overflow-hidden ${CARD}`}
       >
         {chip.tone === 'brandtone' && <div className="ti-scanline" />}
-        <SourceBadge source={feed.source} />
-        <div className="mt-2 line-clamp-3 break-words text-sm font-medium leading-snug text-fg" title={feed.title}>
+        <div className="line-clamp-3 break-words text-sm font-medium leading-snug text-fg" title={feed.title}>
           {feed.title}
         </div>
         <Reference value={feed.referenceNo} />
@@ -77,8 +77,10 @@ function PendingCard({ feed, chip, error }: { feed: FeedItem; chip: { label: str
 
 export default function PipelineBoard() {
   const store = useDemoStore()
-  const { live, feed, bundles, getBundle, getSummary } = useData()
-  const enquiry = feed.find((f) => f.kind === 'enquiry')
+  const { live, getBundle, getSummary } = useData()
+  // Live: only tenders that have actually been run; the counts below read the same list.
+  const { feed, bundles } = useRunFeed()
+  const enquiry = live ? undefined : feed.find((f) => f.kind === 'enquiry')
   // Live mode: tenders with no report yet (running, failed, never run) — shown in "New" with a chip.
   const pending: { feed: FeedItem; chip: { label: string; tone: Tone }; error?: string | null }[] = live
     ? feed.flatMap((f) => {
@@ -107,7 +109,7 @@ export default function PipelineBoard() {
       </p>
 
       <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatTile label="In pipeline" value={tenderCount + (enquiry ? 1 : 0)} hint={`${tenderCount} tenders · ${enquiry ? 1 : 0} enquiry`} />
+        <StatTile label="In pipeline" value={tenderCount + (enquiry ? 1 : 0)} hint={live ? `${tenderCount} ${tenderCount === 1 ? 'tender' : 'tenders'}` : `${tenderCount} tenders · ${enquiry ? 1 : 0} enquiry`} />
         <StatTile label="Pursuing" value={go} hint="GO or conditional GO after analysis" tone="success" />
         <StatTile label="Outcomes recorded" value={outcomes.length} hint={`${won} won · ${lost} lost`} icon={<Trophy size={16} />} tone="warn" />
         <StatTile label="Win rate" value={won + lost ? `${Math.round((won / (won + lost)) * 100)}%` : '—'} hint="of decided bids" tone="brandtone" />
@@ -144,8 +146,8 @@ export default function PipelineBoard() {
                         to={`${DEMO_BASE}/tenders/${b.feed.id}${analyzed ? '' : '?run=1'}`}
                         className={CARD}
                       >
-                        <SourceBadge source={b.feed.source} />
-                        <div className="mt-2 line-clamp-3 break-words text-sm font-medium leading-snug text-fg" title={b.feed.title}>
+                        {!live && <SourceBadge source={b.feed.source} />}
+                        <div className={`${live ? '' : 'mt-2 '}line-clamp-3 break-words text-sm font-medium leading-snug text-fg`} title={b.feed.title}>
                           {b.feed.title}
                         </div>
                         <Reference value={b.feed.referenceNo} />
