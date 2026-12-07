@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   and,
@@ -75,6 +75,40 @@ function Avatar({ user, size = 22 }: { user: User; size?: number }) {
 
 type ViewMode = 'grid' | 'table'
 const VIEW_MODE_KEY = 'projects:viewMode'
+const FILTERS_STORAGE_PREFIX = 'projects:filters:'
+
+interface StoredProjectFilters {
+  statusFilter: ProjectStatus | 'all'
+  sortField: ProjectSortField
+  sortDir: 'asc' | 'desc'
+  deadlineSort: 'asc' | 'desc' | null
+  fieldFilters: FieldFilters
+}
+
+function readStoredFilters(uid: string | undefined): StoredProjectFilters {
+  const defaults: StoredProjectFilters = {
+    statusFilter: 'all',
+    sortField: 'createdAt',
+    sortDir: 'desc',
+    deadlineSort: null,
+    fieldFilters: {},
+  }
+  if (!uid || typeof window === 'undefined') return defaults
+  try {
+    const raw = window.localStorage.getItem(`${FILTERS_STORAGE_PREFIX}${uid}`)
+    if (!raw) return defaults
+    const stored = JSON.parse(raw) as Partial<StoredProjectFilters>
+    return {
+      statusFilter: stored.statusFilter ?? defaults.statusFilter,
+      sortField: stored.sortField ?? defaults.sortField,
+      sortDir: stored.sortDir ?? defaults.sortDir,
+      deadlineSort: stored.deadlineSort ?? defaults.deadlineSort,
+      fieldFilters: stored.fieldFilters ?? defaults.fieldFilters,
+    }
+  } catch {
+    return defaults
+  }
+}
 
 function readStoredViewMode(): ViewMode {
   if (typeof window === 'undefined') return 'table'
@@ -142,15 +176,18 @@ function ViewModeToggle({ value, onChange }: { value: ViewMode; onChange: (v: Vi
 }
 
 export default function Projects() {
+  const { user, profile } = useAuth()
+  const storedFilters = readStoredFilters(user?.uid)
+  const filterOwnerUid = useRef(user?.uid)
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<ProjectStatus | 'all'>('all')
-  const [sortField, setSortField] = useState<ProjectSortField>('createdAt')
-  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc')
+  const [statusFilter, setStatusFilter] = useState<ProjectStatus | 'all'>(storedFilters.statusFilter)
+  const [sortField, setSortField] = useState<ProjectSortField>(storedFilters.sortField)
+  const [sortDir, setSortDir] = useState<'desc' | 'asc'>(storedFilters.sortDir)
   // Client-only sort for the derived Deadline column (submissionDate ?? deadline
   // has no single stored field to orderBy server-side). Sorts loaded rows only;
   // mutually exclusive with the server sorts above.
-  const [deadlineSort, setDeadlineSort] = useState<'asc' | 'desc' | null>(null)
+  const [deadlineSort, setDeadlineSort] = useState<'asc' | 'desc' | null>(storedFilters.deadlineSort)
   const [viewMode, setViewMode] = useState<ViewMode>(() => readStoredViewMode())
 
   function setServerSort(field: ProjectSortField, dir: 'asc' | 'desc') {
@@ -244,7 +281,6 @@ export default function Projects() {
     window.localStorage.setItem(VIEW_MODE_KEY, viewMode)
   }, [viewMode])
   const { users, loading: usersLoading } = useAllUsers()
-  const { profile } = useAuth()
   const chatEnabled = useChatEnabled()
   const corrigendumEnabled = useFeature('corrigendumSection')
   const corrigendumSectionName = useCorrigendumSectionName()
@@ -451,7 +487,33 @@ export default function Projects() {
   // Phase 2d: custom-field filters (client-side over the loaded page) + dynamic
   // list columns. filterFields come from the active workflows (stable controls);
   // listColumnFields union over the loaded projects' pinned snapshots.
-  const [fieldFilters, setFieldFilters] = useState<FieldFilters>({})
+  const [fieldFilters, setFieldFilters] = useState<FieldFilters>(storedFilters.fieldFilters)
+
+  useEffect(() => {
+    if (!user?.uid) return
+    if (filterOwnerUid.current !== user.uid) {
+      filterOwnerUid.current = user.uid
+      const stored = readStoredFilters(user.uid)
+      setStatusFilter(stored.statusFilter)
+      setSortField(stored.sortField)
+      setSortDir(stored.sortDir)
+      setDeadlineSort(stored.deadlineSort)
+      setFieldFilters(stored.fieldFilters)
+      return
+    }
+    try {
+      const stored: StoredProjectFilters = {
+        statusFilter,
+        sortField,
+        sortDir,
+        deadlineSort,
+        fieldFilters,
+      }
+      window.localStorage.setItem(`${FILTERS_STORAGE_PREFIX}${user.uid}`, JSON.stringify(stored))
+    } catch {
+      // Storage can be unavailable in private browsing; filters still work in memory.
+    }
+  }, [user?.uid, statusFilter, sortField, sortDir, deadlineSort, fieldFilters])
   const filterFields = useMemo(() => {
     const seen = new Map<string, CustomFieldDef>()
     for (const wf of activeWorkflows) {
