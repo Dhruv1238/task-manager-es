@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import {
   and,
   limit,
@@ -75,6 +75,56 @@ function Avatar({ user, size = 22 }: { user: User; size?: number }) {
 
 type ViewMode = 'grid' | 'table'
 const VIEW_MODE_KEY = 'projects:viewMode'
+const FILTERS_STORAGE_PREFIX = 'projects:filters:'
+// Filters kept in the URL (?workflows=, ?stage=, ?head=) so shared links and the
+// Back button carry them. They are saved with the rest too, because the navbar
+// and the "All projects" link open a bare /projects.
+const URL_FILTER_KEYS = ['workflows', 'stage', 'head'] as const
+type UrlFilters = Partial<Record<(typeof URL_FILTER_KEYS)[number], string>>
+
+interface StoredProjectFilters {
+  search: string
+  statusFilter: ProjectStatus | 'all'
+  sortField: ProjectSortField
+  sortDir: 'asc' | 'desc'
+  deadlineSort: 'asc' | 'desc' | null
+  fieldFilters: FieldFilters
+  urlFilters: UrlFilters
+}
+
+function readStoredFilters(uid: string | undefined): StoredProjectFilters {
+  const defaults: StoredProjectFilters = {
+    search: '',
+    statusFilter: 'all',
+    sortField: 'createdAt',
+    sortDir: 'desc',
+    deadlineSort: null,
+    fieldFilters: {},
+    urlFilters: {},
+  }
+  if (!uid || typeof window === 'undefined') return defaults
+  try {
+    const raw = window.localStorage.getItem(`${FILTERS_STORAGE_PREFIX}${uid}`)
+    if (!raw) return defaults
+    const stored = JSON.parse(raw) as Partial<StoredProjectFilters>
+    const urlFilters: UrlFilters = {}
+    for (const key of URL_FILTER_KEYS) {
+      const value = stored.urlFilters?.[key]
+      if (typeof value === 'string' && value) urlFilters[key] = value
+    }
+    return {
+      search: typeof stored.search === 'string' ? stored.search : defaults.search,
+      statusFilter: stored.statusFilter ?? defaults.statusFilter,
+      sortField: stored.sortField ?? defaults.sortField,
+      sortDir: stored.sortDir ?? defaults.sortDir,
+      deadlineSort: stored.deadlineSort ?? defaults.deadlineSort,
+      fieldFilters: stored.fieldFilters ?? defaults.fieldFilters,
+      urlFilters,
+    }
+  } catch {
+    return defaults
+  }
+}
 
 function readStoredViewMode(): ViewMode {
   if (typeof window === 'undefined') return 'table'
@@ -142,15 +192,41 @@ function ViewModeToggle({ value, onChange }: { value: ViewMode; onChange: (v: Vi
 }
 
 export default function Projects() {
-  const [search, setSearch] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<ProjectStatus | 'all'>('all')
-  const [sortField, setSortField] = useState<ProjectSortField>('createdAt')
-  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc')
+  const { user } = useAuth()
+  const uid = user?.uid
+  const [searchParams] = useSearchParams()
+  const hasUrlFilters = URL_FILTER_KEYS.some((key) => searchParams.has(key))
+  // Saved filters seed the list once per visit (re-read only if the account changes).
+  const stored = useMemo(() => readStoredFilters(uid), [uid])
+  // Arriving at a bare /projects puts the saved URL filters back before the list
+  // mounts, so it never runs an unfiltered query first. Decided once per visit:
+  // filters the user clears afterwards stay cleared. A URL that already carries
+  // filters (a shared link, the Back button) wins over the saved ones.
+  const [restoring, setRestoring] = useState(
+    () => !hasUrlFilters && Object.keys(stored.urlFilters).length > 0,
+  )
+  if (restoring && hasUrlFilters) setRestoring(false)
+  if (restoring && !hasUrlFilters) {
+    const params = new URLSearchParams(searchParams)
+    for (const [key, value] of Object.entries(stored.urlFilters)) params.set(key, value)
+    return <Navigate replace to={{ search: `?${params}` }} />
+  }
+  // Keyed by account so a different user never starts from someone else's filters.
+  return <ProjectsList key={uid} uid={uid} initial={stored} />
+}
+
+function ProjectsList({ uid, initial }: { uid: string | undefined; initial: StoredProjectFilters }) {
+  const { profile } = useAuth()
+  const [search, setSearch] = useState(initial.search)
+  // Seeded already settled so a restored search runs at once, not after the debounce.
+  const [debouncedSearch, setDebouncedSearch] = useState(() => initial.search.trim().toLowerCase())
+  const [statusFilter, setStatusFilter] = useState<ProjectStatus | 'all'>(initial.statusFilter)
+  const [sortField, setSortField] = useState<ProjectSortField>(initial.sortField)
+  const [sortDir, setSortDir] = useState<'desc' | 'asc'>(initial.sortDir)
   // Client-only sort for the derived Deadline column (submissionDate ?? deadline
   // has no single stored field to orderBy server-side). Sorts loaded rows only;
   // mutually exclusive with the server sorts above.
-  const [deadlineSort, setDeadlineSort] = useState<'asc' | 'desc' | null>(null)
+  const [deadlineSort, setDeadlineSort] = useState<'asc' | 'desc' | null>(initial.deadlineSort)
   const [viewMode, setViewMode] = useState<ViewMode>(() => readStoredViewMode())
 
   function setServerSort(field: ProjectSortField, dir: 'asc' | 'desc') {
@@ -222,6 +298,26 @@ export default function Projects() {
     )
   }
 
+  // Status, workflow and stage narrow the query itself (head and search have
+  // their own empty states below).
+  const listFiltersActive =
+    statusFilter !== 'all' ||
+    stageFilter !== 'all' ||
+    (!allSelected && selectedWorkflowIds.length > 0)
+
+  function clearListFilters() {
+    setStatusFilter('all')
+    setSearchParams(
+      (prev) => {
+        const params = new URLSearchParams(prev)
+        params.delete('workflows')
+        params.delete('stage')
+        return params
+      },
+      { replace: true },
+    )
+  }
+
   // Filter by project "head" (Vertical Head OR Admin Head), a uid. Not validated
   // against `users` — that list loads async, so validating would transiently drop
   // a valid filter on refresh; a stale uid just yields the head-aware empty state.
@@ -244,7 +340,6 @@ export default function Projects() {
     window.localStorage.setItem(VIEW_MODE_KEY, viewMode)
   }, [viewMode])
   const { users, loading: usersLoading } = useAllUsers()
-  const { profile } = useAuth()
   const chatEnabled = useChatEnabled()
   const corrigendumEnabled = useFeature('corrigendumSection')
   const corrigendumSectionName = useCorrigendumSectionName()
@@ -451,7 +546,31 @@ export default function Projects() {
   // Phase 2d: custom-field filters (client-side over the loaded page) + dynamic
   // list columns. filterFields come from the active workflows (stable controls);
   // listColumnFields union over the loaded projects' pinned snapshots.
-  const [fieldFilters, setFieldFilters] = useState<FieldFilters>({})
+  const [fieldFilters, setFieldFilters] = useState<FieldFilters>(initial.fieldFilters)
+
+  // Save on every change so the same view is back after navigating away.
+  useEffect(() => {
+    if (!uid) return
+    const urlFilters: UrlFilters = {}
+    for (const key of URL_FILTER_KEYS) {
+      const value = searchParams.get(key)
+      if (value) urlFilters[key] = value
+    }
+    try {
+      const stored: StoredProjectFilters = {
+        search,
+        statusFilter,
+        sortField,
+        sortDir,
+        deadlineSort,
+        fieldFilters,
+        urlFilters,
+      }
+      window.localStorage.setItem(`${FILTERS_STORAGE_PREFIX}${uid}`, JSON.stringify(stored))
+    } catch {
+      // Storage can be unavailable in private browsing; filters still work in memory.
+    }
+  }, [uid, search, statusFilter, sortField, sortDir, deadlineSort, fieldFilters, searchParams])
   const filterFields = useMemo(() => {
     const seen = new Map<string, CustomFieldDef>()
     for (const wf of activeWorkflows) {
@@ -631,6 +750,19 @@ export default function Projects() {
         ) : debouncedSearch ? (
           <div className="rounded-2xl border border-line bg-card p-12 text-center text-fg-subtle">
             No projects match your search.
+          </div>
+        ) : listFiltersActive ? (
+          // Filters are saved between visits, so an empty result here is usually
+          // a leftover filter, not an empty project list.
+          <div className="rounded-2xl border border-line bg-card p-12 text-center text-fg-subtle">
+            No projects match the current filters.{' '}
+            <button
+              type="button"
+              onClick={clearListFilters}
+              className="text-brand transition hover:underline"
+            >
+              Clear filters
+            </button>
           </div>
         ) : (
           <div className="rounded-2xl border border-dashed border-line bg-card p-12 text-center">
