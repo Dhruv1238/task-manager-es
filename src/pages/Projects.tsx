@@ -742,7 +742,7 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
       ) : items.length === 0 ? (
         useCallableSearch && hasMore ? (
           <div className="rounded-2xl border border-line bg-card p-12 text-center text-fg-subtle">
-            No accessible projects found on this search page yet.
+            No matching projects found yet.
             <div className="mt-4">
               <button
                 type="button"
