@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "lib": ["ES2023"],
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "baseUrl": ".",
+    "paths": {
+      "firebase-admin/*": ["../functions/node_modules/firebase-admin/lib/*"],
+      "firebase-functions/v2/https": ["../functions/node_modules/firebase-functions/lib/v2/providers/https"],
+      "firebase-functions/*": ["../functions/node_modules/firebase-functions/lib/*"]
+    },
+    "typeRoots": ["../functions/node_modules/@types"],
+    "types": ["node"],
+    "outDir": "lib",
+    "sourceMap": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true
+  },
+  "include": ["src"]
+}

@@ -13,7 +13,7 @@ import {
   type QueryFieldFilterConstraint,
   type QueryNonFilterConstraint,
 } from 'firebase/firestore'
-import { tenantCol } from '../lib/firestore'
+import { IS_SANDBOX, tenantCol } from '../lib/firestore'
 import { useAllUsers } from '../hooks/useAllUsers'
 import { useAuth } from '../contexts/AuthContext'
 import {
@@ -25,6 +25,7 @@ import {
   useCorrigendumSectionName,
 } from '../contexts/AppConfigContext'
 import { usePaginatedQuery } from '../hooks/usePaginatedQuery'
+import { useProjectSubstringSearch } from '../hooks/useProjectSubstringSearch'
 import AdminActionBar from '../components/admin/AdminActionBar'
 import SearchInput from '../components/ui/SearchInput'
 import Dropdown, { type DropdownOption } from '../components/ui/Dropdown'
@@ -52,6 +53,7 @@ import { STATUS_DISPLAY, STATUS_OPTIONS } from '../lib/projectStatus'
 import type { Project, ProjectStatus, User } from '../types/models'
 import type { CustomFieldDef } from '../types/workflow'
 import { projectSourceLabel } from '../lib/projectSource'
+import { normalizeProjectSearchTerm } from '../lib/projectSearchKeywords.mjs'
 
 const PAGE_SIZE = 24
 
@@ -347,7 +349,7 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
   const isAdmin = profile?.globalRole === 'admin' || profile?.globalRole === 'super_admin'
 
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedSearch(search.trim().toLowerCase()), 600)
+    const t = setTimeout(() => setDebouncedSearch(normalizeProjectSearchTerm(search)), 600)
     return () => clearTimeout(t)
   }, [search])
 
@@ -357,9 +359,11 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
   // team membership is no longer an access vector, so no team-id expansion and
   // no 30-disjunct cap.
   const accessUid = profile?.uid ?? null
+  const useCallableSearch = !!debouncedSearch && !isAdmin && !IS_SANDBOX
 
   const buildQuery = useCallback(
     (cursor: QueryDocumentSnapshot<DocumentData> | null) => {
+      if (useCallableSearch) return null
       if (!profile) return null
       const projectsRef = tenantCol('projects')
       // Field filters (where) and non-filter constraints (orderBy/startAfter/
@@ -394,8 +398,13 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
         // covers every title starting with the query. (The upper bound was
         // previously `debouncedSearch + ''` — an empty-string sentinel that
         // made search exact-match-only.)
-        filters.push(where('titleLower', '>=', debouncedSearch))
-        filters.push(where('titleLower', '<=', debouncedSearch + '\uf8ff'))
+        if (isAdmin) {
+          filters.push(where('searchKeywords', 'array-contains', debouncedSearch))
+        } else {
+          // accessKeys already consumes Firestore's single array membership filter.
+          filters.push(where('titleLower', '>=', debouncedSearch))
+          filters.push(where('titleLower', '<=', debouncedSearch + '\uf8ff'))
+        }
         tail.push(orderBy('titleLower'))
       } else {
         // Firestore forbids orderBy on an equality-filtered field, so sorting
@@ -437,6 +446,7 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
       debouncedSearch,
       headFilter,
       isAdmin,
+      useCallableSearch,
       profile,
       selectedWorkflowIds,
       sortDir,
@@ -446,7 +456,7 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
     ],
   )
 
-  const { items, loading, loadingMore, hasMore, loadMore, error } = usePaginatedQuery<Project>(
+  const firestoreResults = usePaginatedQuery<Project>(
     buildQuery,
     PAGE_SIZE,
     [
@@ -463,6 +473,20 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
     ],
     (snap) => ({ ...(snap.data() as Project), id: snap.id }),
   )
+  const substringResults = useProjectSubstringSearch({
+    enabled: useCallableSearch && !!profile,
+    searchTerm: debouncedSearch,
+    status: statusFilter === 'all' ? undefined : statusFilter,
+    workflowIds: !allSelected && selectedWorkflowIds.length > 0 ? selectedWorkflowIds : [],
+    stageId: singleSelectedWorkflowId && stageFilter !== 'all' ? stageFilter : undefined,
+    headUid: headFilter ?? undefined,
+  })
+  const items = useCallableSearch ? substringResults.items : firestoreResults.items
+  const loading = useCallableSearch ? substringResults.loading : firestoreResults.loading
+  const loadingMore = useCallableSearch ? substringResults.loadingMore : firestoreResults.loadingMore
+  const hasMore = useCallableSearch ? substringResults.hasMore : firestoreResults.hasMore
+  const loadMore = useCallableSearch ? substringResults.loadMore : firestoreResults.loadMore
+  const error = useCallableSearch ? substringResults.error : firestoreResults.error
 
   const statusOptions: DropdownOption[] = useMemo(
     () => [
@@ -645,7 +669,7 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
           value={search}
           onChange={setSearch}
           placeholder="Search projects"
-          infoText="Matches project names that start with what you type. Search is case-insensitive."
+          infoText="Searches project names for matching text. Search is case-insensitive."
           className="sm:max-w-sm sm:flex-1"
         />
         {activeWorkflows.length > 1 && (
@@ -723,7 +747,21 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
           Couldn't load projects. {error.message}
         </div>
       ) : items.length === 0 ? (
-        headFilter ? (
+        useCallableSearch && hasMore ? (
+          <div className="rounded-2xl border border-line bg-card p-12 text-center text-fg-subtle">
+            No accessible projects found on this search page yet.
+            <div className="mt-4">
+              <button
+                type="button"
+                onClick={loadMore}
+                disabled={loadingMore}
+                className="inline-flex items-center gap-2 rounded-lg border border-line bg-fill-2 px-4 py-2 text-sm font-medium text-fg-muted transition hover:bg-fill-4 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {loadingMore ? 'Searching…' : 'Continue search'}
+              </button>
+            </div>
+          </div>
+        ) : headFilter ? (
           <div className="rounded-2xl border border-line bg-card p-12 text-center text-fg-subtle">
             {debouncedSearch
               ? // Both filters active — don't claim the person heads nothing; the

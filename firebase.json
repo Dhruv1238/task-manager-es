@@ -5,13 +5,21 @@
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   },
-  "functions": {
-    "source": "functions",
-    "codebase": "default",
-    "predeploy": ["npm --prefix functions run build"],
-    "_comment": "Do NOT add 'lib' here. package.json's main is lib/index.js, predeploy compiles into it, and this array REPLACES the CLI defaults — a bare 'lib' matches the directory by basename and drops the compiled output from the upload, so the deploy fails with 'lib/index.js does not exist'. 'src' is excluded instead: tsc emits to lib, and the TypeScript sources are not needed at runtime.",
-    "ignore": ["node_modules", ".git", "src", "*.local", "tsconfig.json"]
-  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+      "predeploy": ["npm --prefix functions run build"],
+      "_comment": "Do NOT add 'lib' here. package.json's main is lib/index.js, predeploy compiles into it, and this array replaces Firebase CLI defaults. 'src' is excluded because tsc emits to lib.",
+      "ignore": ["node_modules", ".git", "src", "*.local", "tsconfig.json"]
+    },
+    {
+      "source": "functions-search",
+      "codebase": "search",
+      "predeploy": ["npm --prefix functions-search run build"],
+      "ignore": ["node_modules", ".git", "src", "*.local", "tsconfig.json"]
+    }
+  ],
   "emulators": {
     "auth": { "port": 9199 },
     "functions": { "port": 5101 },

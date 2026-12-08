@@ -39,7 +39,7 @@ interface Props {
   // Firestore forbids orderBy on an equality-filtered field, so the Status
   // header goes inert while a status filter is active.
   statusSortDisabled?: boolean
-  // Search owns the orderBy (titleLower prefix scan) — all header sorts inert.
+  // Search owns the orderBy — all header sorts are inert while searching.
   searching?: boolean
 }
 
