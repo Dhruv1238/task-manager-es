@@ -281,7 +281,10 @@ export interface PackDocxFile {
 export interface PackGenerateResult {
   generatedAt: string
   pdf?: PackPdfFile
-  docx?: PackDocxFile
+  /** null when the Word copy was asked for and could not be made (the PDF still is): see `errors`. */
+  docx?: PackDocxFile | null
+  /** Why a format is missing, in a sentence fit to show. */
+  errors?: { docx?: string }
 }
 
 /** GET /pack/manifest, and `packFiles` on the tender detail: the latest generated files.
@@ -290,6 +293,8 @@ export interface PackFiles {
   generatedAt: string | null
   pdf: PackPdfFile | null
   docx: PackDocxFile | null
+  /** This page only: the Word copy could not be made with the PDF shown (the service's sentence). */
+  docxError?: string | null
 }
 
 // ── Word copies of pack documents (download, edit in Word, upload back) ─────

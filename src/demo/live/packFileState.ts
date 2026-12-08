@@ -134,7 +134,14 @@ export function hasReviewState(pdf: PackPdfFile | null | undefined): boolean {
 
 /** A generate answer carries only the formats it rendered; keep any other one from before. */
 export function mergeFiles(prev: PackFiles | null, res: PackGenerateResult): PackFiles {
-  return { generatedAt: res.generatedAt, pdf: res.pdf ?? prev?.pdf ?? null, docx: res.docx ?? prev?.docx ?? null }
+  // The Word copy was asked for and could not be made: the older one no longer matches the new PDF.
+  const wordFailed = res.docx === null && Boolean(res.errors?.docx)
+  return {
+    generatedAt: res.generatedAt,
+    pdf: res.pdf ?? prev?.pdf ?? null,
+    docx: wordFailed ? null : (res.docx ?? prev?.docx ?? null),
+    docxError: wordFailed ? (res.errors?.docx ?? null) : res.docx ? null : (prev?.docxError ?? null),
+  }
 }
 
 /**
@@ -146,7 +153,8 @@ export function keepFileFields(prev: PackFiles | null, next: PackFiles | null): 
   const a = prev?.pdf
   const b = next?.pdf
   if (!next || !a || !b || a.documentId !== b.documentId) return next
-  return { ...next, pdf: { ...a, ...b } }
+  // the same PDF: what this page learned about its Word copy still holds
+  return { ...next, pdf: { ...a, ...b }, docxError: next.docx ? null : (prev?.docxError ?? null) }
 }
 
 /**
@@ -540,7 +548,8 @@ export function usePackFile(slug: string): PackFileState {
 
   const regenerate = useCallback(async (): Promise<boolean> => {
     const r = await makePackFile({ slug, store: packFileStore, generate: generatePack, fetchManifest: fetchPackManifest, patchFiles })
-    if (r.ok) toast?.(r.res.pdf ? `Bid pack file made · ${r.res.pdf.pages} pages.` : 'Bid pack file made.', 'ok')
+    if (r.ok && r.res.errors?.docx) toast?.(`Bid pack PDF made${r.res.pdf ? ` · ${r.res.pdf.pages} pages` : ''}. ${r.res.errors.docx}`, 'warn')
+    else if (r.ok) toast?.(r.res.pdf ? `Bid pack file made · ${r.res.pdf.pages} pages.` : 'Bid pack file made.', 'ok')
     else if (!r.busy) toast?.(`HIVE could not make the bid pack file — ${r.error}`, 'warn')
     return r.ok
   }, [slug, patchFiles, toast])

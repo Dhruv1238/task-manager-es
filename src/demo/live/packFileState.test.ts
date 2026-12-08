@@ -123,7 +123,20 @@ describe('the reasons', () => {
 describe('mergeFiles and keepFileFields', () => {
   it('keeps a format the answer did not render', () => {
     const docx = { documentId: 'w1', bytes: 10 }
-    expect(mergeFiles({ generatedAt: 'a', pdf: null, docx }, { generatedAt: 'b', pdf: base })).toEqual({ generatedAt: 'b', pdf: base, docx })
+    expect(mergeFiles({ generatedAt: 'a', pdf: null, docx }, { generatedAt: 'b', pdf: base })).toEqual({ generatedAt: 'b', pdf: base, docx, docxError: null })
+  })
+
+  it('a Word copy that could not be made: the PDF is kept, the older Word copy is not, and the reason stays with the PDF', () => {
+    const docx = { documentId: 'w1', bytes: 10 }
+    const why = 'The Word copy could not be made for this pack. The PDF is not affected.'
+    const failed = mergeFiles({ generatedAt: 'a', pdf: null, docx }, { generatedAt: 'b', pdf: base, docx: null, errors: { docx: why } })
+    expect(failed).toEqual({ generatedAt: 'b', pdf: base, docx: null, docxError: why })
+    // the service's own record of the same PDF carries no reason: the page keeps the one it has
+    expect(keepFileFields(failed, { generatedAt: 'b', pdf: base, docx: null })?.docxError).toBe(why)
+    // made again with a Word copy: the reason is gone
+    expect(mergeFiles(failed, { generatedAt: 'c', pdf: base, docx }).docxError).toBeNull()
+    // a PDF-only answer leaves what is known about the Word copy alone
+    expect(mergeFiles(failed, { generatedAt: 'c', pdf: base }).docxError).toBe(why)
   })
 
   it('keeps the review state of the same file when a newer record lacks it, and takes a different file as it is', () => {

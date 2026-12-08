@@ -40,6 +40,8 @@ export function PackDownloads({
   const listId = useId()
   const pdf = packFiles?.pdf ?? null
   const docx = packFiles?.docx ?? null
+  // The Word copy could not be made with the PDF shown: its button is off, and says why.
+  const wordError = packFiles?.docxError ?? null
   const manifest = pdf?.manifest ?? []
   const made = madeLabel(packFiles?.generatedAt, { madeHere: file.madeHere, clockFrozen })
 
@@ -51,13 +53,13 @@ export function PackDownloads({
             key={fmt}
             size="sm"
             variant={fmt === 'pdf' && !quiet ? 'primary' : 'secondary'}
-            disabled={busy !== null || making}
+            disabled={busy !== null || making || (fmt === 'docx' && wordError !== null)}
             aria-busy={busy === fmt}
             onClick={() => void download(fmt)}
             title={
               fmt === 'pdf'
                 ? 'The whole bid pack as one print-ready PDF, with the attached files inside'
-                : 'The whole bid pack as one Word file you can edit'
+                : (wordError ?? 'The whole bid pack as one Word file you can edit')
             }
           >
             {busy === fmt ? <LoaderCircle size={13} className="animate-spin" /> : fmt === 'pdf' ? <FileDown size={13} /> : <FileText size={13} />}
@@ -65,6 +67,11 @@ export function PackDownloads({
           </Button>
         ))}
       </div>
+      {wordError && (
+        <p data-word-error role="status" className="w-full text-xs text-tone-warn-fg">
+          {wordError}
+        </p>
+      )}
       <div className="w-full min-w-0 text-xs text-fg-subtle">
         {packFiles?.generatedAt ? (
           <>

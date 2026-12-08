@@ -95,6 +95,15 @@ export async function runDownload(d: DownloadDeps): Promise<DownloadResult> {
     }
     return made.busy ? { outcome: 'busy' } : { outcome: 'failed', error: made.error }
   }
+  // The files were made, but not the one asked for (the Word copy can fail while the PDF is kept).
+  if (!made.res[d.fmt]) {
+    try {
+      tab?.close()
+    } catch {
+      // already gone
+    }
+    return { outcome: 'failed', error: (d.fmt === 'docx' ? made.res.errors?.docx : undefined) ?? 'the file was not made' }
+  }
   if (!tab || tab.closed) return { outcome: 'made', res: made.res, blocked: !openTab(d.open, d.url) }
   say(tab, 'Bid pack', 'The bid pack file is downloading. This tab closes by itself.')
   tab.location.href = d.url
@@ -139,7 +148,7 @@ export function usePackDownload(slug: string) {
         })
         const blocked = `The browser blocked the new tab — use “Open ${FORMAT_LABEL[fmt]}” beside the buttons.`
         if (r.outcome === 'blocked') toast(blocked, 'warn')
-        else if (r.outcome === 'failed') toast(`HIVE could not make the bid pack ${FORMAT_LABEL[fmt]} — ${r.error}`, 'warn')
+        else if (r.outcome === 'failed') toast(`HIVE could not make the bid pack ${FORMAT_LABEL[fmt]}: ${r.error}`, 'warn')
         else if (r.outcome === 'made') {
           if (r.blocked) toast(blocked, 'warn')
           else toast(r.res.pdf ? `Bid pack file made · ${r.res.pdf.pages} pages.` : `Bid pack ${FORMAT_LABEL[fmt]} made.`, 'ok')
