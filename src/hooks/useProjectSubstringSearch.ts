@@ -3,6 +3,7 @@ import { Timestamp } from 'firebase/firestore'
 import { getFunctions, httpsCallable } from 'firebase/functions'
 import type { Project } from '../types/models'
 import { app } from '../lib/firebase'
+import { searchUntilFound, type ProjectSearchCursor } from '../lib/projectSearchPaging'
 
 interface SearchRequest {
   searchTerm: string
@@ -10,12 +11,12 @@ interface SearchRequest {
   workflowIds?: string[]
   stageId?: string
   headUid?: string
-  cursor?: { titleLower: string; id: string } | null
+  cursor?: ProjectSearchCursor | null
 }
 
 interface SearchResponse {
   projects: Array<{ id: string; data: unknown }>
-  nextCursor: { titleLower: string; id: string } | null
+  nextCursor: ProjectSearchCursor | null
   hasMore: boolean
 }
 
@@ -75,6 +76,7 @@ export function useProjectSubstringSearch({
           setItems([])
           setHasMore(false)
           setLoading(false)
+          setLoadingMore(false)
           setError(null)
         }
         return
@@ -82,23 +84,34 @@ export function useProjectSubstringSearch({
       if (mode === 'reset') {
         cursorRef.current = null
         setLoading(true)
+        // A replaced "load more" never clears its own spinner.
+        setLoadingMore(false)
       } else {
         setLoadingMore(true)
       }
       try {
-        const result = await searchCallable({
-          searchTerm,
-          ...(status ? { status } : {}),
-          ...(workflowKey ? { workflowIds: workflowKey.split('\u001f') } : {}),
-          ...(stageId ? { stageId } : {}),
-          ...(headUid ? { headUid } : {}),
-          cursor: mode === 'append' ? cursorRef.current : null,
-        })
-        if (requestId !== requestIdRef.current) return
-        const next = result.data.projects.map(({ id, data }) => ({ ...(revive(data) as Project), id }))
+        // Calls again by itself while calls come back empty, so the user does
+        // not have to press "Continue search" through empty batches.
+        const page = await searchUntilFound(
+          async (cursor) =>
+            (
+              await searchCallable({
+                searchTerm,
+                ...(status ? { status } : {}),
+                ...(workflowKey ? { workflowIds: workflowKey.split('\u001f') } : {}),
+                ...(stageId ? { stageId } : {}),
+                ...(headUid ? { headUid } : {}),
+                cursor,
+              })
+            ).data,
+          mode === 'append' ? cursorRef.current : null,
+          () => requestId === requestIdRef.current,
+        )
+        if (!page) return
+        const next = page.projects.map(({ id, data }) => ({ ...(revive(data) as Project), id }))
         setItems((previous) => (mode === 'append' ? [...previous, ...next] : next))
-        cursorRef.current = result.data.nextCursor
-        setHasMore(result.data.hasMore)
+        cursorRef.current = page.nextCursor
+        setHasMore(page.hasMore)
         setError(null)
       } catch (cause) {
         if (requestId !== requestIdRef.current) return
@@ -118,6 +131,11 @@ export function useProjectSubstringSearch({
     // Data fetching is driven by query inputs; state updates happen in the async request.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void fetchPage('reset')
+    // Stop any automatic calls still running for the previous search, or after
+    // the list closes.
+    return () => {
+      requestIdRef.current += 1
+    }
   }, [fetchPage])
 
   const loadMore = useCallback(() => {
