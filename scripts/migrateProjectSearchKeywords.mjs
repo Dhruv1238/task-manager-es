@@ -36,7 +36,8 @@ async function main() {
   console.log(`Firebase project: ${projectId}${args.dryRun ? ' (DRY RUN; read only)' : ''}`)
   const app = initializeApp({ credential: applicationDefault(), projectId }, `project-search-${Date.now()}`)
   const db = getFirestore(app)
-  const pageSize = 400
+  // Keep each commit comfortably below Firestore's 10 MiB request limit.
+  const pageSize = 40
   let cursor = null
   let scanned = 0
   let changed = 0

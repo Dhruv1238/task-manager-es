@@ -1,5 +1,5 @@
 import { Timestamp, FieldValue } from 'firebase-admin/firestore'
-import { generateProjectSearchKeywords } from '../../src/lib/projectSearchKeywords.mjs'
+import { generateProjectSearchKeywords } from './project-search-keywords'
 
 /**
  * Building a project document, server-side.

@@ -53,7 +53,7 @@ import { STATUS_DISPLAY, STATUS_OPTIONS } from '../lib/projectStatus'
 import type { Project, ProjectStatus, User } from '../types/models'
 import type { CustomFieldDef } from '../types/workflow'
 import { projectSourceLabel } from '../lib/projectSource'
-import { normalizeProjectSearchTerm } from '../lib/projectSearchKeywords.mjs'
+import { hasProjectSubstringSearchTerm, normalizeProjectSearchTerm } from '../lib/projectSearchKeywords.mjs'
 
 const PAGE_SIZE = 24
 
@@ -359,7 +359,7 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
   // team membership is no longer an access vector, so no team-id expansion and
   // no 30-disjunct cap.
   const accessUid = profile?.uid ?? null
-  const useCallableSearch = !!debouncedSearch && !isAdmin && !IS_SANDBOX
+  const useCallableSearch = hasProjectSubstringSearchTerm(debouncedSearch) && !IS_SANDBOX
 
   const buildQuery = useCallback(
     (cursor: QueryDocumentSnapshot<DocumentData> | null) => {
@@ -394,17 +394,10 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
         }
       }
       if (debouncedSearch) {
-        // Prefix search: '\uf8ff' is the highest code point, so the range
-        // covers every title starting with the query. (The upper bound was
-        // previously `debouncedSearch + ''` — an empty-string sentinel that
-        // made search exact-match-only.)
-        if (isAdmin) {
-          filters.push(where('searchKeywords', 'array-contains', debouncedSearch))
-        } else {
-          // accessKeys already consumes Firestore's single array membership filter.
-          filters.push(where('titleLower', '>=', debouncedSearch))
-          filters.push(where('titleLower', '<=', debouncedSearch + '\uf8ff'))
-        }
+        // During short searches and in the sandbox, keep the lightweight
+        // prefix query. Longer cloud searches use the callable substring path.
+        filters.push(where('titleLower', '>=', debouncedSearch))
+        filters.push(where('titleLower', '<=', debouncedSearch + '\uf8ff'))
         tail.push(orderBy('titleLower'))
       } else {
         // Firestore forbids orderBy on an equality-filtered field, so sorting
@@ -669,7 +662,7 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
           value={search}
           onChange={setSearch}
           placeholder="Search projects"
-          infoText="Searches project names for matching text. Search is case-insensitive."
+          infoText="Searches project names for matching text, case-insensitively. With 2 or more characters, matches anywhere in the name."
           className="sm:max-w-sm sm:flex-1"
         />
         {activeWorkflows.length > 1 && (

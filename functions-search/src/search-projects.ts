@@ -1,9 +1,9 @@
-import { getFirestore, Filter, FieldPath, Timestamp } from 'firebase-admin/firestore'
+import { getFirestore, FieldPath, Timestamp } from 'firebase-admin/firestore'
 import { HttpsError, onCall } from 'firebase-functions/v2/https'
 
 const RESULT_PAGE_SIZE = 24
 const CANDIDATE_PAGE_SIZE = 100
-const MAX_CANDIDATES_PER_CALL = 500
+const MAX_CANDIDATES_PER_CALL = 100
 
 interface SearchRequest {
   searchTerm: string
@@ -31,13 +31,20 @@ function serialize(value: unknown): unknown {
   return value
 }
 
+function normalize(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/gu, ' ')
+}
+
 export const searchProjects = onCall({ region: 'us-central1', maxInstances: 20 }, async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in to search projects.')
 
   const data = request.data as SearchRequest
-  const searchTerm = cleanString(data?.searchTerm, 100)?.toLowerCase()
-  if (!searchTerm || Array.from(searchTerm).length < 2) {
-    throw new HttpsError('invalid-argument', 'Search for at least two characters.')
+  const searchTerm = cleanString(data?.searchTerm, 200)
+  const normalizedSearch = searchTerm ? normalize(searchTerm) : ''
+  const searchTokens = normalizedSearch.split(' ').filter(Boolean)
+  const candidateToken = searchTokens.find((token) => Array.from(token).length >= 2)
+  if (!normalizedSearch || !candidateToken) {
+    throw new HttpsError('invalid-argument', 'Include a search word with at least two consecutive characters.')
   }
 
   const status = cleanString(data.status)
@@ -56,22 +63,9 @@ export const searchProjects = onCall({ region: 'us-central1', maxInstances: 20 }
   const role = userSnapshot.data()?.globalRole
   const isAdmin = role === 'admin' || role === 'super_admin'
 
-  let base = db.collection('projects').where('searchKeywords', 'array-contains', searchTerm)
-  if (status) base = base.where('status', '==', status)
-  if (workflowIds.length === 1) {
-    base = base.where('workflowId', '==', workflowIds[0])
-    if (stageId) base = base.where('currentStageId', '==', stageId)
-  } else if (workflowIds.length > 1) {
-    base = base.where('workflowId', 'in', workflowIds.slice(0, headUid ? 15 : 30))
-  }
-  if (headUid) {
-    base = base.where(
-      Filter.or(
-        Filter.where('leadUid', '==', headUid),
-        Filter.where('roleAssignments.admin_head', '==', headUid),
-      ),
-    )
-  }
+  const candidateChars = Array.from(candidateToken)
+  const candidateBigram = candidateChars[0] + candidateChars[1]
+  let base = db.collection('projects').where('searchKeywords', 'array-contains', candidateBigram)
   base = base.orderBy('titleLower').orderBy(FieldPath.documentId())
 
   let scanCursor = cursor ?? null
@@ -96,9 +90,20 @@ export const searchProjects = onCall({ region: 'us-central1', maxInstances: 20 }
         titleLower: typeof titleLower === 'string' ? titleLower : '',
         id: doc.id,
       }
-      const accessKeys = doc.get('accessKeys')
+      const data = doc.data()
+      const accessKeys = data.accessKeys
       const hasAccess = isAdmin || (Array.isArray(accessKeys) && accessKeys.includes(request.auth.uid))
-      if (hasAccess) projects.push({ id: doc.id, data: serialize(doc.data()) })
+      const title = typeof data.title === 'string' ? normalize(data.title) : ''
+      const matchesText = searchTokens.every((token) => title.includes(token))
+      const matchesStatus = !status || data.status === status
+      const matchesWorkflow = workflowIds.length === 0 || workflowIds.includes(String(data.workflowId ?? ''))
+      const matchesStage = !stageId || data.currentStageId === stageId
+      const matchesHead = !headUid || data.leadUid === headUid || data.roleAssignments?.admin_head === headUid
+      if (hasAccess && matchesText && matchesStatus && matchesWorkflow && matchesStage && matchesHead) {
+        const publicData = { ...data }
+        delete publicData.searchKeywords
+        projects.push({ id: doc.id, data: serialize(publicData) })
+      }
       scanCursor = lastScanned
       if (projects.length === RESULT_PAGE_SIZE || scanned === MAX_CANDIDATES_PER_CALL) break
     }

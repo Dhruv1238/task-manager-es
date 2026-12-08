@@ -22,7 +22,7 @@ import { useAuth } from '../../contexts/AuthContext'
 import { usePaginatedQuery } from '../../hooks/usePaginatedQuery'
 import { useProjectSubstringSearch } from '../../hooks/useProjectSubstringSearch'
 import type { Project } from '../../types/models'
-import { normalizeProjectSearchTerm } from '../../lib/projectSearchKeywords.mjs'
+import { hasProjectSubstringSearchTerm, normalizeProjectSearchTerm } from '../../lib/projectSearchKeywords.mjs'
 
 interface Props {
   value: string | null
@@ -113,7 +113,7 @@ export default function ProjectPicker({
   // Single uid match — accessKeys is a flat set of user uids; team membership is
   // no longer an access vector, so there's no team-id expansion or 30-key cap.
   const accessUid = profile?.uid ?? null
-  const useCallableSearch = open && !!debouncedSearch && !isAdmin && !IS_SANDBOX
+  const useCallableSearch = open && hasProjectSubstringSearchTerm(debouncedSearch) && !IS_SANDBOX
 
   // Auto-select the first visible project when enabled and no value is set.
   // Ref-held onChange so we don't churn the effect on every parent render.
@@ -164,12 +164,8 @@ export default function ProjectPicker({
         constraints.push(where('accessKeys', 'array-contains', accessUid))
       }
       if (debouncedSearch) {
-        if (isAdmin) {
-          constraints.push(where('searchKeywords', 'array-contains', debouncedSearch))
-        } else {
-          constraints.push(where('titleLower', '>=', debouncedSearch))
-          constraints.push(where('titleLower', '<=', debouncedSearch + '\uf8ff'))
-        }
+        constraints.push(where('titleLower', '>=', debouncedSearch))
+        constraints.push(where('titleLower', '<=', debouncedSearch + '\uf8ff'))
         constraints.push(orderBy('titleLower'))
       } else {
         constraints.push(orderBy('createdAt', 'desc'))
@@ -319,6 +315,9 @@ export default function ProjectPicker({
                 placeholder="Start typing a project name…"
                 className="w-full rounded-md bg-fill-2 px-3 py-2 text-sm text-fg placeholder:text-fg-faint outline-none focus:bg-fill-3 focus:ring-2 focus:ring-brand-ring"
               />
+              {debouncedSearch.length === 1 && (
+                <p className="px-1 pt-1 text-xs text-fg-subtle">One character searches from the start of a name; enter 2+ for matches anywhere.</p>
+              )}
             </div>
             <div className="scrollbar-themed max-h-64 overflow-y-auto py-1">
               {loading && items.length === 0 ? (
