@@ -24,6 +24,7 @@ import {
 } from 'firebase/firestore'
 import { auth, db } from './firebase'
 import { IS_SANDBOX, computeAccessKeys, tenantCol, tenantDoc } from './firestore'
+import { generateProjectSearchKeywords } from './projectSearchKeywords.mjs'
 import { captureEntry } from './leadCapture'
 import { COLLAB_DEFAULT_WORKFLOW_ID, seedCollabWorkflow } from './seedCollabWorkflow'
 import type { OrgStructure, TaskStatus } from '../types/models'
@@ -363,6 +364,7 @@ async function seedSampleProjects(ctx: RichSeedContext): Promise<void> {
     batch.set(ref, {
       title: p.title,
       titleLower: p.title.toLowerCase(),
+      searchKeywords: generateProjectSearchKeywords(p.title),
       description: p.description,
       ownerId: ctx.uid,
       createdBy: ctx.uid,
