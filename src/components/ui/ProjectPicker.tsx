@@ -17,10 +17,12 @@ import {
   type DocumentData,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore'
-import { tenantCol, tenantDoc } from '../../lib/firestore'
+import { IS_SANDBOX, tenantCol, tenantDoc } from '../../lib/firestore'
 import { useAuth } from '../../contexts/AuthContext'
 import { usePaginatedQuery } from '../../hooks/usePaginatedQuery'
+import { useProjectSubstringSearch } from '../../hooks/useProjectSubstringSearch'
 import type { Project } from '../../types/models'
+import { hasProjectSubstringSearchTerm, normalizeProjectSearchTerm } from '../../lib/projectSearchKeywords.mjs'
 
 interface Props {
   value: string | null
@@ -75,7 +77,7 @@ export default function ProjectPicker({
   }, [open])
 
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedSearch(search.trim().toLowerCase()), 400)
+    const t = setTimeout(() => setDebouncedSearch(normalizeProjectSearchTerm(search)), 400)
     return () => clearTimeout(t)
   }, [search])
 
@@ -111,6 +113,7 @@ export default function ProjectPicker({
   // Single uid match — accessKeys is a flat set of user uids; team membership is
   // no longer an access vector, so there's no team-id expansion or 30-key cap.
   const accessUid = profile?.uid ?? null
+  const useCallableSearch = open && hasProjectSubstringSearchTerm(debouncedSearch) && !IS_SANDBOX
 
   // Auto-select the first visible project when enabled and no value is set.
   // Ref-held onChange so we don't churn the effect on every parent render.
@@ -152,6 +155,7 @@ export default function ProjectPicker({
 
   const buildQuery = useCallback(
     (cursor: QueryDocumentSnapshot<DocumentData> | null) => {
+      if (useCallableSearch) return null
       if (!open || !profile) return null
       const projectsRef = tenantCol('projects')
       const constraints = []
@@ -170,15 +174,25 @@ export default function ProjectPicker({
       constraints.push(limit(PAGE_SIZE))
       return query(projectsRef, ...constraints)
     },
-    [accessUid, debouncedSearch, isAdmin, open, profile],
+    [accessUid, debouncedSearch, isAdmin, open, profile, useCallableSearch],
   )
 
-  const { items, loading, loadingMore, hasMore, loadMore } = usePaginatedQuery<Project>(
+  const firestoreResults = usePaginatedQuery<Project>(
     buildQuery,
     PAGE_SIZE,
     [open, isAdmin, debouncedSearch, profile?.uid],
     (snap) => ({ ...(snap.data() as Project), id: snap.id }),
   )
+  const substringResults = useProjectSubstringSearch({
+    enabled: useCallableSearch && !!profile,
+    searchTerm: debouncedSearch,
+    workflowIds: [],
+  })
+  const items = useCallableSearch ? substringResults.items : firestoreResults.items
+  const loading = useCallableSearch ? substringResults.loading : firestoreResults.loading
+  const loadingMore = useCallableSearch ? substringResults.loadingMore : firestoreResults.loadingMore
+  const hasMore = useCallableSearch ? substringResults.hasMore : firestoreResults.hasMore
+  const loadMore = useCallableSearch ? substringResults.loadMore : firestoreResults.loadMore
 
   useLayoutEffect(() => {
     if (!open) {
@@ -301,6 +315,9 @@ export default function ProjectPicker({
                 placeholder="Start typing a project name…"
                 className="w-full rounded-md bg-fill-2 px-3 py-2 text-sm text-fg placeholder:text-fg-faint outline-none focus:bg-fill-3 focus:ring-2 focus:ring-brand-ring"
               />
+              {debouncedSearch.length === 1 && (
+                <p className="px-1 pt-1 text-xs text-fg-subtle">One character searches from the start of a name; enter 2+ for matches anywhere.</p>
+              )}
             </div>
             <div className="scrollbar-themed max-h-64 overflow-y-auto py-1">
               {loading && items.length === 0 ? (
@@ -308,6 +325,16 @@ export default function ProjectPicker({
               ) : items.length === 0 ? (
                 <div className="px-3 py-6 text-center text-sm text-fg-subtle">
                   {debouncedSearch ? 'No projects match.' : 'No projects to show.'}
+                  {hasMore && (
+                    <button
+                      type="button"
+                      onClick={loadMore}
+                      disabled={loadingMore}
+                      className="mt-3 block w-full rounded-md border border-line bg-fill-2 px-3 py-1.5 text-xs font-medium text-fg-muted disabled:opacity-50"
+                    >
+                      {loadingMore ? 'Searching…' : 'Continue search'}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <>

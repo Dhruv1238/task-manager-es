@@ -1,4 +1,5 @@
 import { Timestamp, FieldValue } from 'firebase-admin/firestore'
+import { generateProjectSearchKeywords } from './project-search-keywords'
 
 /**
  * Building a project document, server-side.
@@ -146,6 +147,7 @@ export function buildProjectDoc(input: BuildProjectInput): Record<string, unknow
   return {
     title: input.title,
     titleLower: input.title.trim().toLowerCase(),
+    searchKeywords: generateProjectSearchKeywords(input.title),
     description: input.description,
     createdBy: input.createdBy,
     status: 'in_progress',

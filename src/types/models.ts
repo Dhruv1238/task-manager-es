@@ -151,10 +151,11 @@ export interface Project {
   // ProjectStatus stays the canonical-value type for seeds, legacy data, and
   // isProjectClosed()'s closing set. Resolve display via resolveStatusDisplay().
   status: ProjectStatus | string
-  // Denormalized lowercase title for prefix search/sort (Projects list +
+  // Denormalized lowercase title for sorting and legacy access-scoped prefix search (Projects list +
   // ProjectPicker). Written at creation and recomputed by updateProjectDetails
   // on rename — must stay in sync with `title` or search/sort silently drops it.
   titleLower?: string
+  searchKeywords?: string[]
   deadline?: Timestamp
   teamIds: string[]
   // Denormalized visibility array (Phase 2d redefinition): role-holder uids ∪

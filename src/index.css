@@ -316,11 +316,13 @@
 
 html {
   color-scheme: dark;
+  overflow-x: clip;
 }
 html.light {
   color-scheme: light;
 }
 body {
+  overflow-x: clip;
   background: var(--color-canvas);
   color: var(--color-fg);
 }
