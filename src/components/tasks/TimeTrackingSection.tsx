@@ -14,6 +14,7 @@ import {
 } from '../../lib/duration'
 import Avatar from '../ui/Avatar'
 import type { Task, TimeEntry, User } from '../../types/models'
+import { logBackendWorkItemTime, patchBackendTimeEntry, reverseBackendTimeEntry } from '../../lib/backendApi'
 
 const inputCls =
   'rounded-lg border border-line bg-fill-2 px-3 py-2 text-sm text-fg placeholder:text-fg-faint outline-none transition focus:border-brand-edge focus:bg-fill-3 focus:ring-2 focus:ring-brand-ring'
@@ -43,7 +44,7 @@ export default function TimeTrackingSection({
 }) {
   const { user, profile } = useAuth()
   const { isSuperAdmin } = usePermissions(task.projectId, task.teamId)
-  const { entries, loading, error: loadError } = useTaskTimeEntries(task.id)
+  const { entries, loading, error: loadError, refresh: refreshEntries } = useTaskTimeEntries(task.id)
 
   const [hours, setHours] = useState('')
   const [minutes, setMinutes] = useState('')
@@ -81,6 +82,15 @@ export default function TimeTrackingSection({
     setSubmitting(true)
     setError(null)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        await logBackendWorkItemTime(token, task.id, draftMinutes, new Date(`${dateKey}T12:00:00`).toISOString(), note.trim())
+        refreshEntries()
+        setHours('')
+        setMinutes('')
+        setNote('')
+        return
+      }
       await logTaskTime({
         taskId: task.id,
         taskTitle: task.title,
@@ -109,6 +119,13 @@ export default function TimeTrackingSection({
     setRowBusy(true)
     setRowError(null)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        await reverseBackendTimeEntry(token, entry.id)
+        refreshEntries()
+        setConfirmingId(null)
+        return
+      }
       await deleteTimeEntry({
         entryId: entry.id,
         taskId: task.id,
@@ -168,7 +185,7 @@ export default function TimeTrackingSection({
                 task={task}
                 actorId={user?.uid ?? ''}
                 actorName={profile?.displayName ?? ''}
-                onDone={() => setEditingId(null)}
+                onDone={() => { refreshEntries(); setEditingId(null) }}
               />
             ) : (
               <li key={entry.id} className="flex items-start gap-3 px-4 py-3">
@@ -386,6 +403,16 @@ function EditRow({
     setSaving(true)
     setError(null)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        await patchBackendTimeEntry(token, entry.id, {
+          minutes: nextMinutes,
+          startedAt: new Date(`${dateKey}T12:00:00`).toISOString(),
+          note,
+        })
+        onDone()
+        return
+      }
       await updateTimeEntry({
         entryId: entry.id,
         taskId: task.id,

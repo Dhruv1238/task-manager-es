@@ -1,5 +1,21 @@
 # React + TypeScript + Vite
 
+## Backend environment
+
+Copy `.env.example` to a local environment file and set the tenant and event
+IDs supplied for that deployment. UMS, WMS and UPS URLs default to the staging
+hosts shown in the example; set the matching production hosts in deployment
+configuration. Never put tenant or event IDs, tokens, or credentials in source
+control.
+
+`VITE_IS_SANDBOX=true` selects the Firebase-backed sandbox build. Firebase
+configuration remains required for that mode and for features whose REST
+contracts are still blocked; use the correct Firebase project values for each
+environment. The app does not remove or modify any deployed Firebase data.
+
+See [Phase 8 migration status](docs/PHASE_8_FIREBASE_CLEANUP.md) for Firebase
+dependencies that remain and the backend contracts needed to remove them.
+
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
 
 Currently, two official plugins are available:

@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import {  onSnapshot, orderBy, query } from 'firebase/firestore'
-import { tenantCol } from '../lib/firestore'
 import { useAllUsers } from '../hooks/useAllUsers'
+import { useAllTeams } from '../hooks/useAllTeams'
 import { useAuth } from '../contexts/AuthContext'
 import { usePermissions } from '../hooks/usePermissions'
 import AdminActionBar from '../components/admin/AdminActionBar'
-import type { Team, User } from '../types/models'
+import type { User } from '../types/models'
 
 function initialsFor(u: User): string {
   const src = u.displayName || u.email || '?'
@@ -28,29 +27,21 @@ function Avatar({ user, size = 28 }: { user: User; size?: number }) {
 }
 
 export default function Teams() {
-  const [teams, setTeams] = useState<Team[]>([])
-  const [loading, setLoading] = useState(true)
+  const { teams, loading, error } = useAllTeams()
   const [search, setSearch] = useState('')
-  const { users } = useAllUsers()
+  const { users, getUsersByIds, searchError: profileError } = useAllUsers()
   const { profile } = useAuth()
-  const { can } = usePermissions()
-  const isAdmin = profile?.globalRole === 'admin' || profile?.globalRole === 'super_admin'
+  const { can, isAdmin } = usePermissions()
   // Role-Hierarchy module access (Teams view/create) joins the admin baseline,
   // so a configured role sees all teams and the create affordance.
   const canViewAllTeams = isAdmin || can('teams', 'view')
   const canCreateTeam = isAdmin || can('teams', 'create')
 
   useEffect(() => {
-    const q = query(tenantCol('teams'), orderBy('createdAt', 'desc'))
-    return onSnapshot(
-      q,
-      (snap) => {
-        setTeams(snap.docs.map((d) => ({ ...(d.data() as Team), id: d.id })))
-        setLoading(false)
-      },
-      () => setLoading(false),
-    )
-  }, [])
+    if (localStorage.getItem('es_access_token')) {
+      void getUsersByIds(Array.from(new Set(teams.flatMap((team) => [team.leadId, ...team.memberIds]).filter(Boolean))))
+    }
+  }, [teams, getUsersByIds])
 
   const userById = useMemo(() => {
     const m = new Map<string, User>()
@@ -115,6 +106,10 @@ export default function Teams() {
         <div className="rounded-2xl border border-line bg-card p-12 text-center text-fg-subtle">
           Loading teams…
         </div>
+      ) : error ? (
+        <div role="alert" className="rounded-2xl border border-tone-danger-bd bg-tone-danger-bg p-6 text-sm text-tone-danger-fg">Could not load teams: {error}</div>
+      ) : profileError ? (
+        <div role="alert" className="mb-4 rounded-xl border border-tone-danger-bd bg-tone-danger-bg p-4 text-sm text-tone-danger-fg">Could not resolve team member profiles: {profileError}</div>
       ) : visibleTeams.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-line bg-card p-12 text-center">
           <h2 className="text-lg font-medium text-fg">

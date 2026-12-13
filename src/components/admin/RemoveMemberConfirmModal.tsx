@@ -5,6 +5,7 @@ import Modal from '../ui/Modal'
 import { removeMemberFromTeam, tenantCol } from '../../lib/firestore'
 import { useAuth } from '../../contexts/AuthContext'
 import type { User } from '../../types/models'
+import { setBackendGroupMember } from '../../lib/backendApi'
 
 interface Props {
   open: boolean
@@ -41,6 +42,11 @@ export default function RemoveMemberConfirmModal({
       return
     }
     let cancelled = false
+    if (localStorage.getItem('es_access_token')) {
+      setOpenTaskCount(null)
+      setCounting(false)
+      return () => { cancelled = true }
+    }
     setCounting(true)
     // "Open work" = non-terminal: dev_done/in_uat/ready_for_prod are still
     // undelivered work someone must absorb; cancelled is not. Served by the
@@ -73,6 +79,12 @@ export default function RemoveMemberConfirmModal({
     setError(null)
     setSubmitting(true)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        await setBackendGroupMember(token, teamId, member.uid, false)
+        onClose()
+        return
+      }
       await removeMemberFromTeam({
         teamId,
         uid: member.uid,

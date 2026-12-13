@@ -735,7 +735,15 @@ export function useChatEnabled(): boolean {
 // migration). Gates creation affordances only — never hide existing data.
 export function useFeature(key: FeatureKey): boolean {
   const { config } = useAppConfigContext()
+  const { backendFeatures } = useAuth()
+  const remoteCandidate = backendFeatures?.features ?? backendFeatures?.featureToggles ?? backendFeatures
+  const remote = isRecord(remoteCandidate) ? remoteCandidate : null
+  if (typeof remote?.[key] === 'boolean') return remote[key]
   return config.features?.[key] ?? FEATURE_DEFAULTS[key]
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 // Non-React variant for lib code (e.g. queueNotification in lib/firestore.ts).

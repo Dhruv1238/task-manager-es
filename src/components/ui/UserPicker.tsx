@@ -58,16 +58,21 @@ function Avatar({ user, size = 24 }: { user: User; size?: number }) {
 
 export default function UserPicker(props: Props) {
   const { placeholder, excludeUids = [], includeUids, allowCreate = false, id } = props
-  const { users } = useAllUsers()
+  const { users, loading: usersLoading, searchError, searchUsers, getUsersByIds } = useAllUsers()
   const { profile } = useAuth()
-  const canCreate =
-    allowCreate &&
-    (profile?.globalRole === 'admin' || profile?.globalRole === 'super_admin')
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
+  const canCreate = allowCreate && !backendMode && (profile?.globalRole === 'admin' || profile?.globalRole === 'super_admin')
 
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [newMemberOpen, setNewMemberOpen] = useState(false)
   const [pos, setPos] = useState<PopoverPos | null>(null)
+
+  useEffect(() => {
+    if (!localStorage.getItem('es_access_token')) return
+    const selectedIds = props.mode === 'single' ? (props.value ? [props.value] : []) : props.value
+    if (selectedIds.length) void getUsersByIds(selectedIds)
+  }, [props.mode, props.value, getUsersByIds])
 
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
@@ -132,6 +137,12 @@ export default function UserPicker(props: Props) {
   useEffect(() => {
     if (!open) setSearch('')
   }, [open])
+
+  useEffect(() => {
+    if (!open || includeUids?.length) return
+    const timer = window.setTimeout(() => { void searchUsers(search) }, 250)
+    return () => window.clearTimeout(timer)
+  }, [open, search, includeUids, searchUsers])
 
   const userById = useMemo(() => {
     const m = new Map<string, User>()
@@ -203,16 +214,18 @@ export default function UserPicker(props: Props) {
   return (
     <>
       <div className="relative">
-        <button
-          id={id}
-          ref={triggerRef}
-          type="button"
-          onClick={() => setOpen((o) => !o)}
-          className={triggerCls}
-        >
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            {props.mode === 'single' ? (
-              selectedSingle ? (
+        <div className={triggerCls}>
+          {props.mode === 'single' ? (
+            <button
+              id={id}
+              ref={triggerRef}
+              type="button"
+              onClick={() => setOpen((o) => !o)}
+              aria-haspopup="listbox"
+              aria-expanded={open}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            >
+              {selectedSingle ? (
                 <span className="flex min-w-0 flex-1 items-center gap-2">
                   <Avatar user={selectedSingle} size={22} />
                   <span className="shrink-0 text-fg-strong">{selectedSingle.displayName}</span>
@@ -220,35 +233,69 @@ export default function UserPicker(props: Props) {
                 </span>
               ) : (
                 <span className="text-fg-subtle">{placeholder ?? 'Select a user'}</span>
-              )
-            ) : selectedMulti.length === 0 ? (
-              <span className="text-fg-subtle">{placeholder ?? 'Select users'}</span>
-            ) : (
-              selectedMulti.map((u) => (
-                <span
-                  key={u.uid}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-line bg-fill-4 py-0.5 pl-0.5 pr-2 text-xs text-fg-strong"
-                >
-                  <Avatar user={u} size={18} />
-                  <span className="truncate">{u.displayName}</span>
+              )}
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 text-fg-subtle transition ${open ? 'rotate-180' : ''}`}>
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+          ) : (
+            <>
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                {selectedMulti.length === 0 ? (
                   <button
+                    id={id}
+                    ref={triggerRef}
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      handleSelect(u.uid)
-                    }}
-                    className="ml-0.5 rounded p-0.5 text-fg-subtle transition hover:bg-fill-4 hover:text-fg"
-                    aria-label={`Remove ${u.displayName}`}
+                    onClick={() => setOpen((o) => !o)}
+                    aria-haspopup="listbox"
+                    aria-expanded={open}
+                    className="flex min-w-0 flex-1 items-center text-left text-fg-subtle"
                   >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
+                    {placeholder ?? 'Select users'}
                   </button>
-                </span>
-              ))
-            )}
-          </div>
+                ) : selectedMulti.map((u) => (
+                  <span
+                    key={u.uid}
+                    onClick={() => setOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-line bg-fill-4 py-0.5 pl-0.5 pr-2 text-xs text-fg-strong"
+                  >
+                    <Avatar user={u} size={18} />
+                    <span className="truncate">{u.displayName}</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleSelect(u.uid)
+                      }}
+                      className="ml-0.5 rounded p-0.5 text-fg-subtle transition hover:bg-fill-4 hover:text-fg"
+                      aria-label={`Remove ${u.displayName}`}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
+                    </button>
+                  </span>
+                ))}
+              </div>
+              {selectedMulti.length > 0 && (
+                <button
+                  id={id}
+                  ref={triggerRef}
+                  type="button"
+                  onClick={() => setOpen((o) => !o)}
+                  aria-label="Open user list"
+                  aria-haspopup="listbox"
+                  aria-expanded={open}
+                  className="shrink-0 rounded p-0.5 text-fg-subtle"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`transition ${open ? 'rotate-180' : ''}`}>
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+              )}
+            </>
+          )}
           {props.mode === 'single' && props.clearable && props.value && (
             <button
               type="button"
@@ -265,20 +312,7 @@ export default function UserPicker(props: Props) {
               </svg>
             </button>
           )}
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className={`shrink-0 text-fg-subtle transition ${open ? 'rotate-180' : ''}`}
-          >
-            <polyline points="6 9 12 15 18 9" />
-          </svg>
-        </button>
+        </div>
       </div>
 
       {open && pos &&
@@ -300,7 +334,11 @@ export default function UserPicker(props: Props) {
               />
             </div>
             <div className="max-h-44 overflow-y-auto py-1">
-              {filtered.length === 0 ? (
+              {usersLoading ? (
+                <div role="status" className="px-4 py-6 text-center text-sm text-fg-subtle">Loading users…</div>
+              ) : searchError ? (
+                <div role="alert" className="px-4 py-6 text-center text-sm text-tone-danger-fg">Could not load users: {searchError}</div>
+              ) : filtered.length === 0 ? (
                 <div className="px-4 py-6 text-center text-sm text-fg-subtle">
                   No users found.
                 </div>

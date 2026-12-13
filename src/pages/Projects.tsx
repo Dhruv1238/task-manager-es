@@ -16,6 +16,7 @@ import {
 import { IS_SANDBOX, tenantCol } from '../lib/firestore'
 import { useAllUsers } from '../hooks/useAllUsers'
 import { useAuth } from '../contexts/AuthContext'
+import { usePermissions } from '../hooks/usePermissions'
 import {
   useActiveWorkflows,
   useCreateProjectLabel,
@@ -25,7 +26,6 @@ import {
   useCorrigendumSectionName,
 } from '../contexts/AppConfigContext'
 import { usePaginatedQuery } from '../hooks/usePaginatedQuery'
-import { useProjectSubstringSearch } from '../hooks/useProjectSubstringSearch'
 import AdminActionBar from '../components/admin/AdminActionBar'
 import SearchInput from '../components/ui/SearchInput'
 import Dropdown, { type DropdownOption } from '../components/ui/Dropdown'
@@ -53,7 +53,8 @@ import { STATUS_DISPLAY, STATUS_OPTIONS } from '../lib/projectStatus'
 import type { Project, ProjectStatus, User } from '../types/models'
 import type { CustomFieldDef } from '../types/workflow'
 import { projectSourceLabel } from '../lib/projectSource'
-import { hasProjectSubstringSearchTerm, normalizeProjectSearchTerm } from '../lib/projectSearchKeywords.mjs'
+import { normalizeProjectSearchTerm } from '../lib/normalizeProjectSearch'
+import { listBackendProjects, mapBackendProject } from '../lib/backendApi'
 
 const PAGE_SIZE = 24
 
@@ -218,7 +219,7 @@ export default function Projects() {
 }
 
 function ProjectsList({ uid, initial }: { uid: string | undefined; initial: StoredProjectFilters }) {
-  const { profile } = useAuth()
+  const { profile, user } = useAuth()
   const [search, setSearch] = useState(initial.search)
   // Seeded already settled so a restored search runs at once, not after the debounce.
   const [debouncedSearch, setDebouncedSearch] = useState(() => initial.search.trim().toLowerCase())
@@ -346,7 +347,7 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
   const corrigendumEnabled = useFeature('corrigendumSection')
   const corrigendumSectionName = useCorrigendumSectionName()
   const createLabel = useCreateProjectLabel()
-  const isAdmin = profile?.globalRole === 'admin' || profile?.globalRole === 'super_admin'
+  const { isAdmin } = usePermissions()
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(normalizeProjectSearchTerm(search)), 600)
@@ -359,11 +360,11 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
   // team membership is no longer an access vector, so no team-id expansion and
   // no 30-disjunct cap.
   const accessUid = profile?.uid ?? null
-  const useCallableSearch = hasProjectSubstringSearchTerm(debouncedSearch) && !IS_SANDBOX
+  const backendConnected = Boolean(localStorage.getItem('es_access_token'))
 
   const buildQuery = useCallback(
     (cursor: QueryDocumentSnapshot<DocumentData> | null) => {
-      if (useCallableSearch) return null
+      if (backendConnected || !IS_SANDBOX) return null
       if (!profile) return null
       const projectsRef = tenantCol('projects')
       // Field filters (where) and non-filter constraints (orderBy/startAfter/
@@ -394,8 +395,8 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
         }
       }
       if (debouncedSearch) {
-        // During short searches and in the sandbox, keep the lightweight
-        // prefix query. Longer cloud searches use the callable substring path.
+        // Sandbox builds retain the Firestore prefix query. Production search
+        // uses the WMS `q` filter.
         filters.push(where('titleLower', '>=', debouncedSearch))
         filters.push(where('titleLower', '<=', debouncedSearch + '\uf8ff'))
         tail.push(orderBy('titleLower'))
@@ -439,7 +440,7 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
       debouncedSearch,
       headFilter,
       isAdmin,
-      useCallableSearch,
+      backendConnected,
       profile,
       selectedWorkflowIds,
       sortDir,
@@ -466,20 +467,63 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
     ],
     (snap) => ({ ...(snap.data() as Project), id: snap.id }),
   )
-  const substringResults = useProjectSubstringSearch({
-    enabled: useCallableSearch && !!profile,
-    searchTerm: debouncedSearch,
-    status: statusFilter === 'all' ? undefined : statusFilter,
-    workflowIds: !allSelected && selectedWorkflowIds.length > 0 ? selectedWorkflowIds : [],
-    stageId: singleSelectedWorkflowId && stageFilter !== 'all' ? stageFilter : undefined,
-    headUid: headFilter ?? undefined,
-  })
-  const items = useCallableSearch ? substringResults.items : firestoreResults.items
-  const loading = useCallableSearch ? substringResults.loading : firestoreResults.loading
-  const loadingMore = useCallableSearch ? substringResults.loadingMore : firestoreResults.loadingMore
-  const hasMore = useCallableSearch ? substringResults.hasMore : firestoreResults.hasMore
-  const loadMore = useCallableSearch ? substringResults.loadMore : firestoreResults.loadMore
-  const error = useCallableSearch ? substringResults.error : firestoreResults.error
+  const [backendItems, setBackendItems] = useState<Project[]>([])
+  const [backendLoadedKey, setBackendLoadedKey] = useState<string | null>(null)
+  const [backendLoadingMore, setBackendLoadingMore] = useState(false)
+  const [backendPage, setBackendPage] = useState<{ key: string; cursor: string | null; hasMore: boolean }>({ key: '', cursor: null, hasMore: false })
+  const [backendError, setBackendError] = useState<Error | null>(null)
+  const backendQueryKey = JSON.stringify([debouncedSearch, statusFilter, stageFilter, selectedWorkflowIds, headFilter, allSelected])
+  const backendLoading = backendConnected && backendLoadedKey !== backendQueryKey
+  const backendCursor = backendPage.key === backendQueryKey ? backendPage.cursor : null
+  const backendHasMore = backendPage.key === backendQueryKey && backendPage.hasMore
+  useEffect(() => {
+    const token = localStorage.getItem('es_access_token')
+    if (!token || !user) return
+    let cancelled = false
+    listBackendProjects(token, {
+      q: debouncedSearch || undefined,
+      status: statusFilter === 'all' ? undefined : statusFilter,
+      stage: stageFilter === 'all' || selectedWorkflowIds.length !== 1 ? undefined : stageFilter,
+      leadUserId: headFilter ?? undefined,
+      projectWorkflowId: selectedWorkflowIds.length === 1 && !allSelected ? selectedWorkflowIds[0] : undefined,
+      limit: PAGE_SIZE,
+    }).then(({ projects, nextCursor }) => {
+        if (cancelled) return
+        const mapped = projects.map((p) => mapBackendProject(p))
+        setBackendItems(mapped)
+        setBackendPage({ key: backendQueryKey, cursor: nextCursor, hasMore: Boolean(nextCursor) })
+        setBackendError(null)
+        setBackendLoadedKey(backendQueryKey)
+      })
+      .catch((e) => { if (!cancelled) { setBackendError(e instanceof Error ? e : new Error('Could not load projects')); setBackendLoadedKey(backendQueryKey) } })
+    return () => { cancelled = true }
+  }, [user, debouncedSearch, statusFilter, stageFilter, selectedWorkflowIds, headFilter, allSelected, backendQueryKey])
+  const loadBackendMore = useCallback(async () => {
+    const token = localStorage.getItem('es_access_token')
+    if (!token || !backendCursor || backendLoadingMore) return
+    setBackendLoadingMore(true)
+    try {
+      const { projects, nextCursor } = await listBackendProjects(token, {
+        q: debouncedSearch || undefined,
+        status: statusFilter === 'all' ? undefined : statusFilter,
+        stage: stageFilter === 'all' || selectedWorkflowIds.length !== 1 ? undefined : stageFilter,
+        leadUserId: headFilter ?? undefined,
+        projectWorkflowId: selectedWorkflowIds.length === 1 && !allSelected ? selectedWorkflowIds[0] : undefined,
+        cursor: backendCursor,
+        limit: PAGE_SIZE,
+      })
+      const mapped = projects.map((p) => mapBackendProject(p))
+      setBackendItems((prev) => [...prev, ...mapped])
+      setBackendPage({ key: backendQueryKey, cursor: nextCursor, hasMore: Boolean(nextCursor) })
+    } catch (e) { setBackendError(e instanceof Error ? e : new Error('Could not load more projects')) }
+    finally { setBackendLoadingMore(false) }
+  }, [backendCursor, backendLoadingMore, debouncedSearch, statusFilter, stageFilter, selectedWorkflowIds, headFilter, allSelected, backendQueryKey])
+  const items = backendConnected ? backendItems : firestoreResults.items
+  const loading = backendConnected ? backendLoading : firestoreResults.loading
+  const loadingMore = backendConnected ? backendLoadingMore : firestoreResults.loadingMore
+  const hasMore = backendConnected ? backendHasMore : firestoreResults.hasMore
+  const loadMore = backendConnected ? loadBackendMore : firestoreResults.loadMore
+  const error = backendConnected ? backendError : firestoreResults.error
 
   const statusOptions: DropdownOption[] = useMemo(
     () => [
@@ -607,8 +651,20 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
     return [...seen.values()].sort((a, b) => a.order - b.order)
   }, [items])
   const displayedItems = useMemo(() => {
-    const filtered = items.filter((p) => matchesCustomFilters(p, filterFields, fieldFilters))
-    if (!deadlineSort) return filtered
+    let filtered = items.filter((p) => matchesCustomFilters(p, filterFields, fieldFilters))
+    if (backendConnected) {
+      if (!allSelected && selectedWorkflowIds.length > 1) filtered = filtered.filter((p) => selectedWorkflowIds.includes(p.workflowId ?? ''))
+      if (selectedWorkflowIds.length > 1 && stageFilter !== 'all') filtered = filtered.filter((p) => p.currentStageId === stageFilter)
+    }
+    if (!deadlineSort) {
+      if (backendConnected) filtered = [...filtered].sort((a, b) => {
+        const direction = sortDir === 'asc' ? 1 : -1
+        if (sortField === 'titleLower') return direction * (a.title.localeCompare(b.title))
+        if (sortField === 'status') return direction * (a.status.localeCompare(b.status))
+        return direction * ((a.createdAt?.toMillis() ?? 0) - (b.createdAt?.toMillis() ?? 0))
+      })
+      return filtered
+    }
     // Deadline is derived (submissionDate ?? deadline), so this sorts the
     // LOADED rows only — the header tooltip says as much. Missing deadlines
     // always sort last regardless of direction.
@@ -620,7 +676,7 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
       if (bm === Number.POSITIVE_INFINITY) return -1
       return deadlineSort === 'asc' ? am - bm : bm - am
     })
-  }, [items, filterFields, fieldFilters, deadlineSort])
+  }, [items, filterFields, fieldFilters, deadlineSort, backendConnected, allSelected, selectedWorkflowIds, stageFilter, sortField, sortDir])
   const filtersActive = hasActiveFilters(filterFields, fieldFilters)
   useEffect(() => {
     if (filtersActive && hasMore) {
@@ -740,7 +796,7 @@ function ProjectsList({ uid, initial }: { uid: string | undefined; initial: Stor
           Couldn't load projects. {error.message}
         </div>
       ) : items.length === 0 ? (
-        useCallableSearch && hasMore ? (
+        backendConnected && hasMore ? (
           <div className="rounded-2xl border border-line bg-card p-12 text-center text-fg-subtle">
             No matching projects found yet.
             <div className="mt-4">

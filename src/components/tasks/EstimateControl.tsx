@@ -4,6 +4,7 @@ import { Hourglass, Plus } from 'lucide-react'
 import type { Task } from '../../types/models'
 import { useAuth } from '../../contexts/AuthContext'
 import { setTaskEstimate } from '../../lib/firestore'
+import { patchBackendWorkItem } from '../../lib/backendApi'
 import { formatDuration, normalizeEstimate } from '../../lib/duration'
 import EstimateFields from './EstimateFields'
 import { draftError, draftFromMinutes, draftToMinutes, type EstimateDraft } from '../../lib/estimateDraft'
@@ -44,7 +45,7 @@ type Pos = { left: number; top?: number; bottom?: number }
  * Open to everyone who can view the task (by product decision); every change
  * is audited with who made it, and shows in the Activity section.
  */
-export default function EstimateControl({ task }: { task: Task }) {
+export default function EstimateControl({ task, onBackendMutation }: { task: Task; onBackendMutation?: () => void }) {
   const { user, profile } = useAuth()
   const current = normalizeEstimate(task.estimateMinutes)
   const [pos, setPos] = useState<Pos | null>(null)
@@ -111,6 +112,15 @@ export default function EstimateControl({ task }: { task: Task }) {
     setSaving(true)
     setError(null)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        const version = (task as Task & { version?: number }).version
+        if (version == null) throw new Error('Task version is missing. Reload the task and try again.')
+        await patchBackendWorkItem(token, task.id, version, { estimateMinutes: minutes })
+        onBackendMutation?.()
+        setPos(null)
+        return
+      }
       await setTaskEstimate({
         taskId: task.id,
         minutes,

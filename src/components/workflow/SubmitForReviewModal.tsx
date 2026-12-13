@@ -8,11 +8,13 @@ import { useAllTeams } from '../../hooks/useAllTeams'
 import { resolveCoordinatorTeam } from '../../lib/orgResolver'
 import { transitionTaskToReview } from '../../lib/firestore'
 import type { Task } from '../../types/models'
+import { submitBackendWorkItemReview } from '../../lib/backendApi'
 
 interface Props {
   open: boolean
   onClose: () => void
   task: Task
+  onBackendMutation?: () => void
   // Which review status the task enters (features.techTaskStatuses adds
   // in_uat). Every entry into the review pipeline routes through this modal so
   // the task always carries a named reviewer. Defaults to in_review.
@@ -23,7 +25,7 @@ interface Props {
 // by default (the team that owns client-facing validation); a searchable picker
 // lets the user pick anyone on the project. Falls back to "pick a reviewer"
 // when the tenant hasn't configured a coordinator role.
-export default function SubmitForReviewModal({ open, onClose, task, targetStatus }: Props) {
+export default function SubmitForReviewModal({ open, onClose, task, targetStatus, onBackendMutation }: Props) {
   const { user, profile } = useAuth()
   const org = useOrgStructure()
   const { users } = useAllUsers()
@@ -73,6 +75,15 @@ export default function SubmitForReviewModal({ open, onClose, task, targetStatus
     setError(null)
     try {
       const reviewer = users.find((u) => u.uid === reviewerId)
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        const version = (task as Task & { version?: number }).version
+        if (version == null) throw new Error('Task version is missing. Reload the task and try again.')
+        await submitBackendWorkItemReview(token, task.id, version, reviewerId, targetStatus ?? 'in_review')
+        onBackendMutation?.()
+        onClose()
+        return
+      }
       await transitionTaskToReview({
         taskId: task.id,
         reviewerId,

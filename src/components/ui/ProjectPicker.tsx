@@ -20,9 +20,10 @@ import {
 import { IS_SANDBOX, tenantCol, tenantDoc } from '../../lib/firestore'
 import { useAuth } from '../../contexts/AuthContext'
 import { usePaginatedQuery } from '../../hooks/usePaginatedQuery'
-import { useProjectSubstringSearch } from '../../hooks/useProjectSubstringSearch'
+import { usePermissions } from '../../hooks/usePermissions'
 import type { Project } from '../../types/models'
-import { hasProjectSubstringSearchTerm, normalizeProjectSearchTerm } from '../../lib/projectSearchKeywords.mjs'
+import { normalizeProjectSearchTerm } from '../../lib/normalizeProjectSearch'
+import { getBackendProject, listBackendProjects, mapBackendProject } from '../../lib/backendApi'
 
 interface Props {
   value: string | null
@@ -58,13 +59,21 @@ export default function ProjectPicker({
   autoSelectFirst = false,
 }: Props) {
   const { profile } = useAuth()
-  const isAdmin = profile?.globalRole === 'admin' || profile?.globalRole === 'super_admin'
+  const { isAdmin } = usePermissions()
+  const backendToken = localStorage.getItem('es_access_token')
+  const backendConnected = Boolean(backendToken)
 
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [pos, setPos] = useState<PopoverPos | null>(null)
   const [fetchedSelected, setFetchedSelected] = useState<{ id: string; title: string } | null>(null)
+  const [backendItems, setBackendItems] = useState<Project[]>([])
+  const [backendLoading, setBackendLoading] = useState(false)
+  const [backendLoadingMore, setBackendLoadingMore] = useState(false)
+  const [backendHasMore, setBackendHasMore] = useState(false)
+  const [backendCursor, setBackendCursor] = useState<string | null>(null)
+  const [backendError, setBackendError] = useState<string | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
 
@@ -91,6 +100,16 @@ export default function ProjectPicker({
       return
     }
     let cancelled = false
+    if (backendConnected && backendToken) {
+      getBackendProject(backendToken, value).then((raw) => {
+        if (!cancelled) setFetchedSelected({ id: value, title: String(mapBackendProject(raw).title ?? 'Untitled project') })
+      }).catch(() => { if (!cancelled) setFetchedSelected(null) })
+      return () => { cancelled = true }
+    }
+    if (!IS_SANDBOX) {
+      setFetchedSelected(null)
+      return
+    }
     getDoc(tenantDoc('projects', value))
       .then((snap) => {
         if (cancelled) return
@@ -108,13 +127,11 @@ export default function ProjectPicker({
     return () => {
       cancelled = true
     }
-  }, [value, selectedLabel])
+  }, [value, selectedLabel, backendConnected, backendToken])
 
   // Single uid match — accessKeys is a flat set of user uids; team membership is
   // no longer an access vector, so there's no team-id expansion or 30-key cap.
   const accessUid = profile?.uid ?? null
-  const useCallableSearch = open && hasProjectSubstringSearchTerm(debouncedSearch) && !IS_SANDBOX
-
   // Auto-select the first visible project when enabled and no value is set.
   // Ref-held onChange so we don't churn the effect on every parent render.
   // The once-per-mount latch matters twice over: (a) the deps are primitives
@@ -132,6 +149,14 @@ export default function ProjectPicker({
     // the profile doc arrives) — a primitive, unlike the profile object.
     if (!autoSelectFirst || value || !accessUid || autoSelectRanRef.current) return
     autoSelectRanRef.current = true
+    if (backendConnected && backendToken) {
+      listBackendProjects(backendToken, { limit: 1 }).then(({ projects }) => {
+        const first = projects[0]
+        if (first) onChangeRef.current(String(first.id ?? first.spaceId))
+      }).catch(() => { autoSelectRanRef.current = false })
+      return
+    }
+    if (!IS_SANDBOX) return
     const projectsRef = tenantCol('projects')
     const constraints = []
     if (!isAdmin) {
@@ -151,11 +176,11 @@ export default function ProjectPicker({
         // result still latches (via .then), so we don't re-query forever.
         autoSelectRanRef.current = false
       })
-  }, [autoSelectFirst, value, isAdmin, accessUid])
+  }, [autoSelectFirst, value, isAdmin, accessUid, backendConnected, backendToken])
 
   const buildQuery = useCallback(
     (cursor: QueryDocumentSnapshot<DocumentData> | null) => {
-      if (useCallableSearch) return null
+      if (backendConnected || !IS_SANDBOX) return null
       if (!open || !profile) return null
       const projectsRef = tenantCol('projects')
       const constraints = []
@@ -174,7 +199,7 @@ export default function ProjectPicker({
       constraints.push(limit(PAGE_SIZE))
       return query(projectsRef, ...constraints)
     },
-    [accessUid, debouncedSearch, isAdmin, open, profile, useCallableSearch],
+    [accessUid, debouncedSearch, isAdmin, open, profile, backendConnected],
   )
 
   const firestoreResults = usePaginatedQuery<Project>(
@@ -183,16 +208,46 @@ export default function ProjectPicker({
     [open, isAdmin, debouncedSearch, profile?.uid],
     (snap) => ({ ...(snap.data() as Project), id: snap.id }),
   )
-  const substringResults = useProjectSubstringSearch({
-    enabled: useCallableSearch && !!profile,
-    searchTerm: debouncedSearch,
-    workflowIds: [],
-  })
-  const items = useCallableSearch ? substringResults.items : firestoreResults.items
-  const loading = useCallableSearch ? substringResults.loading : firestoreResults.loading
-  const loadingMore = useCallableSearch ? substringResults.loadingMore : firestoreResults.loadingMore
-  const hasMore = useCallableSearch ? substringResults.hasMore : firestoreResults.hasMore
-  const loadMore = useCallableSearch ? substringResults.loadMore : firestoreResults.loadMore
+  useEffect(() => {
+    if (!backendConnected || !backendToken || !open) return
+    let cancelled = false
+    listBackendProjects(backendToken, { q: debouncedSearch || undefined, limit: PAGE_SIZE })
+      .then(({ projects, nextCursor }) => {
+        if (cancelled) return
+        setBackendItems(projects.map(mapBackendProject))
+        setBackendCursor(nextCursor)
+        setBackendHasMore(Boolean(nextCursor))
+      })
+      .catch((reason) => {
+        if (!cancelled) setBackendError(reason instanceof Error ? reason.message : 'Could not load projects.')
+      })
+      .finally(() => { if (!cancelled) setBackendLoading(false) })
+    return () => { cancelled = true }
+  }, [backendConnected, backendToken, open, debouncedSearch])
+
+  const loadBackendMore = useCallback(async () => {
+    if (!backendConnected || !backendToken || !backendCursor || backendLoadingMore) return
+    setBackendLoadingMore(true)
+    try {
+      const { projects, nextCursor } = await listBackendProjects(backendToken, {
+        q: debouncedSearch || undefined, cursor: backendCursor, limit: PAGE_SIZE,
+      })
+      setBackendItems((current) => [...current, ...projects.map(mapBackendProject)])
+      setBackendCursor(nextCursor)
+      setBackendHasMore(Boolean(nextCursor))
+      setBackendError(null)
+    } catch (reason) {
+      setBackendError(reason instanceof Error ? reason.message : 'Could not load more projects.')
+    } finally {
+      setBackendLoadingMore(false)
+    }
+  }, [backendConnected, backendToken, backendCursor, backendLoadingMore, debouncedSearch])
+
+  const items = backendConnected ? backendItems : firestoreResults.items
+  const loading = backendConnected ? backendLoading : firestoreResults.loading
+  const loadingMore = backendConnected ? backendLoadingMore : firestoreResults.loadingMore
+  const hasMore = backendConnected ? backendHasMore : firestoreResults.hasMore
+  const loadMore = backendConnected ? loadBackendMore : firestoreResults.loadMore
 
   useLayoutEffect(() => {
     if (!open) {
@@ -274,7 +329,16 @@ export default function ProjectPicker({
         <button
           ref={triggerRef}
           type="button"
-          onClick={() => !isDisabled && setOpen((o) => !o)}
+          onClick={() => {
+            if (isDisabled) return
+            if (!open && backendConnected) {
+              setBackendLoading(true)
+              setBackendError(null)
+              setBackendCursor(null)
+              setBackendHasMore(false)
+            }
+            setOpen((o) => !o)
+          }}
           disabled={isDisabled}
           className={`flex w-full items-center justify-between gap-2 rounded-lg border border-line bg-fill-2 px-3 py-2 text-sm transition ${
             isDisabled
@@ -311,7 +375,15 @@ export default function ProjectPicker({
                 autoFocus
                 type="search"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  if (backendConnected) {
+                    setBackendLoading(true)
+                    setBackendError(null)
+                    setBackendCursor(null)
+                    setBackendHasMore(false)
+                  }
+                  setSearch(e.target.value)
+                }}
                 placeholder="Start typing a project name…"
                 className="w-full rounded-md bg-fill-2 px-3 py-2 text-sm text-fg placeholder:text-fg-faint outline-none focus:bg-fill-3 focus:ring-2 focus:ring-brand-ring"
               />
@@ -320,7 +392,9 @@ export default function ProjectPicker({
               )}
             </div>
             <div className="scrollbar-themed max-h-64 overflow-y-auto py-1">
-              {loading && items.length === 0 ? (
+              {backendConnected && backendError ? (
+                <div role="alert" className="px-3 py-6 text-center text-sm text-tone-danger-fg">Could not load projects: {backendError}</div>
+              ) : loading && items.length === 0 ? (
                 <div className="px-3 py-6 text-center text-sm text-fg-subtle">Loading…</div>
               ) : items.length === 0 ? (
                 <div className="px-3 py-6 text-center text-sm text-fg-subtle">

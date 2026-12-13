@@ -6,16 +6,18 @@ import { useAllTeams } from '../../hooks/useAllTeams'
 import { useAllUsers } from '../../hooks/useAllUsers'
 import { transitionTaskFromReview } from '../../lib/firestore'
 import type { Task } from '../../types/models'
+import { decideBackendWorkItemReview } from '../../lib/backendApi'
 
 interface Props {
   open: boolean
   onClose: () => void
   task: Task
+  onBackendMutation?: () => void
 }
 
 // Flow 18c — Reviewer rejects (sends back) with mandatory feedback.
 // Optional reassign-to dropdown defaults to the original assignee.
-export default function SendBackModal({ open, onClose, task }: Props) {
+export default function SendBackModal({ open, onClose, task, onBackendMutation }: Props) {
   const { user, profile } = useAuth()
   // Live flag value threaded into the write — never the cached snapshot.
   const techStatuses = useFeature('techTaskStatuses')
@@ -59,6 +61,18 @@ export default function SendBackModal({ open, onClose, task }: Props) {
     setError(null)
     try {
       const newAssignee = newAssigneeId ? users.find((u) => u.uid === newAssigneeId) : undefined
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        if (newAssigneeId && newAssigneeId !== task.assigneeId) {
+          throw new Error('WMS send-back does not accept a replacement assignee. Send back the task, then assign it separately.')
+        }
+        const version = (task as Task & { version?: number }).version
+        if (version == null) throw new Error('Task version is missing. Reload the task and try again.')
+        await decideBackendWorkItemReview(token, task.id, version, 'send-back', trimmed)
+        onBackendMutation?.()
+        onClose()
+        return
+      }
       await transitionTaskFromReview({
         taskId: task.id,
         decision: 'reject',

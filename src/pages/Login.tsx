@@ -1,36 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
-import { FirebaseError } from 'firebase/app'
 import { useAuth } from '../contexts/AuthContext'
 import Logo from '../components/Logo'
 
 function friendlyError(err: unknown): string | null {
-  if (err instanceof FirebaseError) {
-    switch (err.code) {
-      case 'auth/invalid-email':
-        return 'That email address looks invalid.'
-      case 'auth/user-disabled':
-        return 'This account has been disabled.'
-      case 'auth/user-not-found':
-      case 'auth/wrong-password':
-      case 'auth/invalid-credential':
-        return 'Incorrect email or password.'
-      case 'auth/too-many-requests':
-        return 'Too many attempts. Please try again in a moment.'
-      case 'auth/network-request-failed':
-        return 'Network error. Check your connection and try again.'
-      case 'auth/popup-closed-by-user':
-        return 'Sign-in cancelled.'
-      case 'auth/popup-blocked':
-        return 'Your browser blocked the sign-in popup. Allow popups and try again.'
-      case 'auth/cancelled-popup-request':
-        return null
-      case 'auth/account-exists-with-different-credential':
-        return 'An account with this email uses a different sign-in method. Use email/password instead.'
-      default:
-        return err.message
-    }
-  }
   return err instanceof Error ? err.message : 'Something went wrong.'
 }
 
@@ -38,14 +11,16 @@ function friendlyError(err: unknown): string | null {
 const SHOW_EMAIL_PASSWORD_LOGIN = true
 
 export default function Login() {
-  const { user, signIn, signInWithGoogle, signInError, clearSignInError } = useAuth()
+  const { user, signIn, sendLoginOtp, signInWithGoogle, signInError, clearSignInError } = useAuth()
   const location = useLocation()
   const redirectTo = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname ?? '/'
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [otpSent, setOtpSent] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [resending, setResending] = useState(false)
   const [googleSubmitting, setGoogleSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -68,7 +43,14 @@ export default function Login() {
     clearSignInError()
     setSubmitting(true)
     try {
-      await signIn(email.trim(), password)
+      if (!otpSent) {
+        await sendLoginOtp(email.trim())
+        setOtpSent(true)
+        setPassword('')
+        setSubmitting(false)
+        return
+      }
+      await signIn(email.trim(), password.trim())
       // Don't navigate or reset submitting. The <Navigate /> guard above
       // handles the redirect once AuthContext's user state propagates.
       // Resetting submitting here would race with the auth-state update and
@@ -91,6 +73,26 @@ export default function Login() {
       setError(friendlyError(err))
       setGoogleSubmitting(false)
     }
+  }
+
+  async function onResendCode() {
+    setError(null)
+    clearSignInError()
+    setResending(true)
+    try {
+      await sendLoginOtp(email.trim())
+    } catch (err) {
+      setError(friendlyError(err))
+    } finally {
+      setResending(false)
+    }
+  }
+
+  function onChangeEmail() {
+    setOtpSent(false)
+    setPassword('')
+    setError(null)
+    clearSignInError()
   }
 
   return (
@@ -215,7 +217,7 @@ export default function Login() {
                             type="email"
                             autoComplete="email"
                             required
-                            disabled={submitting || googleSubmitting}
+                            disabled={submitting || googleSubmitting || otpSent}
                             value={email}
                             onChange={(e) => setEmail(e.target.value)}
                             placeholder="you@company.com"
@@ -223,46 +225,49 @@ export default function Login() {
                           />
                         </div>
 
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <label htmlFor="password" className="text-sm font-medium text-fg-muted">
-                              Password
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() => setShowPassword((v) => !v)}
-                              className="text-xs text-fg-subtle transition hover:text-fg-muted"
-                            >
-                              {showPassword ? 'Hide' : 'Show'}
-                            </button>
+                        {otpSent && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <label htmlFor="password" className="text-sm font-medium text-fg-muted">Verification code</label>
+                              <button type="button" onClick={() => setShowPassword((v) => !v)} className="text-xs text-fg-subtle transition hover:text-fg-muted">
+                                {showPassword ? 'Hide' : 'Show'}
+                              </button>
+                            </div>
+                            <input
+                              id="password"
+                              type={showPassword ? 'text' : 'password'}
+                              inputMode="numeric"
+                              autoComplete="one-time-code"
+                              required
+                              disabled={submitting || googleSubmitting}
+                              value={password}
+                              onChange={(e) => setPassword(e.target.value)}
+                              placeholder="Enter the code sent to your email"
+                              className="w-full rounded-lg border border-line bg-canvas/60 px-4 py-3 text-fg placeholder:text-fg-faint outline-none transition focus:border-brand-edge focus:bg-canvas focus:ring-2 focus:ring-brand-ring disabled:cursor-not-allowed disabled:opacity-60"
+                            />
+                            <div className="flex items-center justify-between pt-1 text-xs">
+                              <button type="button" onClick={onChangeEmail} disabled={submitting || resending} className="text-fg-subtle transition hover:text-fg-muted disabled:opacity-60">Change email</button>
+                              <button type="button" onClick={() => void onResendCode()} disabled={submitting || resending} className="text-brand transition hover:text-fg disabled:opacity-60">
+                                {resending ? 'Sending code…' : 'Resend code'}
+                              </button>
+                            </div>
                           </div>
-                          <input
-                            id="password"
-                            type={showPassword ? 'text' : 'password'}
-                            autoComplete="current-password"
-                            required
-                            disabled={submitting || googleSubmitting}
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            placeholder="••••••••"
-                            className="w-full rounded-lg border border-line bg-canvas/60 px-4 py-3 text-fg placeholder:text-fg-faint outline-none transition focus:border-brand-edge focus:bg-canvas focus:ring-2 focus:ring-brand-ring disabled:cursor-not-allowed disabled:opacity-60"
-                          />
-                        </div>
+                        )}
                       </div>
 
                       <button
                         type="submit"
-                        disabled={submitting || googleSubmitting || !email || !password}
+                        disabled={submitting || resending || googleSubmitting || !email || (otpSent && !password)}
                         className="group relative mt-4 w-full overflow-hidden rounded-lg bg-brand-gradient px-4 py-3 font-medium text-white shadow-lg shadow-purple-900/40 transition hover-brand-gradient disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         <span className="relative z-10 inline-flex items-center justify-center gap-2">
                           {submitting ? (
                             <>
                               <span className="h-4 w-4 animate-spin rounded-full border-2 border-line-strong border-t-white" />
-                              Signing in…
+                              {otpSent ? 'Verifying code…' : 'Sending code…'}
                             </>
                           ) : (
-                            'Sign in'
+                            otpSent ? 'Verify code' : 'Send code'
                           )}
                         </span>
                       </button>

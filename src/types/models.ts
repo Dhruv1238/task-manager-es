@@ -155,7 +155,6 @@ export interface Project {
   // ProjectPicker). Written at creation and recomputed by updateProjectDetails
   // on rename — must stay in sync with `title` or search/sort silently drops it.
   titleLower?: string
-  searchKeywords?: string[]
   deadline?: Timestamp
   teamIds: string[]
   // Denormalized visibility array (Phase 2d redefinition): role-holder uids ∪

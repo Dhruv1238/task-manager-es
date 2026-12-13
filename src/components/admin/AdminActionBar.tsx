@@ -9,10 +9,11 @@ import { usePermissions } from '../../hooks/usePermissions'
 
 interface Props {
   className?: string
+  memberCreationBlocked?: boolean
 }
 
-export default function AdminActionBar({ className = '' }: Props) {
-  const { profile, user } = useAuth()
+export default function AdminActionBar({ className = '', memberCreationBlocked = false }: Props) {
+  const { user } = useAuth()
   const createLabel = useCreateProjectLabel()
   const [newMemberOpen, setNewMemberOpen] = useState(false)
   const [newTeamOpen, setNewTeamOpen] = useState(false)
@@ -21,15 +22,11 @@ export default function AdminActionBar({ className = '' }: Props) {
   const [seedResult, setSeedResult] = useState<SeedResult | null>(null)
   const [seedError, setSeedError] = useState<string | null>(null)
 
-  const { can } = usePermissions()
-  const isSuperAdmin = profile?.globalRole === 'super_admin'
-  const isAdmin = isSuperAdmin || profile?.globalRole === 'admin'
-  // Creation affordances follow the Role-Hierarchy module access (create op),
-  // with admins kept as a baseline so nothing regresses.
+  const { isAdmin, isSuperAdmin, can } = usePermissions()
   const canCreateProject = isSuperAdmin || can('projects', 'create')
   const canCreateTeam = isAdmin || can('teams', 'create')
   const canCreateMember = isAdmin || can('members', 'create')
-  if (!canCreateProject && !canCreateTeam && !canCreateMember) return null
+  if (!canCreateProject && !canCreateTeam && !canCreateMember && !memberCreationBlocked) return null
 
   const secondaryBtn =
     'rounded-lg border border-line bg-fill-2 px-3.5 py-2 text-sm font-medium text-fg-strong transition hover:bg-fill-4 hover:text-fg'
@@ -70,6 +67,11 @@ export default function AdminActionBar({ className = '' }: Props) {
         )}
         {canCreateMember && (
           <button type="button" onClick={() => setNewMemberOpen(true)} className={secondaryBtn}>
+            + New Member
+          </button>
+        )}
+        {memberCreationBlocked && !canCreateMember && (
+          <button type="button" disabled title="Member provisioning is not available through the connected backend." className={`${secondaryBtn} cursor-not-allowed opacity-50`}>
             + New Member
           </button>
         )}

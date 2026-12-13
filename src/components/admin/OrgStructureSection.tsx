@@ -16,6 +16,8 @@ import {
 } from '../../contexts/AppConfigContext'
 import { useAllTeams } from '../../hooks/useAllTeams'
 import { findDuplicateRoleTeams } from '../../lib/orgResolver'
+import { setBackendTeamRole, setBackendTeamRoles } from '../../lib/backendApi'
+import { usePermissions } from '../../hooks/usePermissions'
 import { WORK_TYPE_SUGGESTIONS, type OrgStructure, type TeamRoleId } from '../../types/models'
 
 // "Organization structure" section embedded in /admin/config. The wizard owns
@@ -28,6 +30,7 @@ const MAX_LEAD_LEN = 50
 
 export default function OrgStructureSection() {
   const { user, profile } = useAuth()
+  const { isSuperAdmin, can } = usePermissions()
   const cached = useOrgStructure()
   const { setOrgStructureOptimistic } = useAppConfigContext()
   const { org: liveOrg } = useOrgStructureLive()
@@ -107,9 +110,19 @@ export default function OrgStructureSection() {
     void patchOrg({ leadRoleName: trimmed }, 'leadRoleName')
   }
 
-  function toggleRole(key: keyof OrgStructure['teamRoles']) {
+  async function toggleRole(key: keyof OrgStructure['teamRoles']) {
     const next = { ...baseline.teamRoles, [key]: !baseline.teamRoles[key] }
-    void patchOrg({ teamRoles: next }, `teamRoles.${key}`)
+    const token = localStorage.getItem('es_access_token')
+    try {
+      if (token) await setBackendTeamRoles(token, [
+        ...(next.hasCoordinator ? [{ id: 'coordinator', label: 'Client coordination' }] : []),
+        ...(next.hasValidator ? [{ id: 'validator', label: 'Reviews work' }] : []),
+        ...(next.hasSpecialist ? [{ id: 'specialist', label: 'Specialist team' }] : []),
+      ])
+      await patchOrg({ teamRoles: next }, `teamRoles.${key}`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Save failed')
+    }
   }
 
   function addWorkType(value: string) {
@@ -131,11 +144,12 @@ export default function OrgStructureSection() {
     setSavingField(`team:${teamId}`)
     setError(null)
     try {
-      await updateDoc(tenantDoc('teams', teamId), {
-        teamRoleId: roleId,
-        // Clear workTypes when leaving the specialist role.
-        ...(roleId === 'specialist' ? {} : { workTypes: [] }),
-      })
+      const token = localStorage.getItem('es_access_token')
+      if (token) await setBackendTeamRole(token, teamId, roleId)
+      else await updateDoc(tenantDoc('teams', teamId), {
+          teamRoleId: roleId,
+          ...(roleId === 'specialist' ? {} : { workTypes: [] }),
+        })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Save failed')
     } finally {
@@ -144,6 +158,10 @@ export default function OrgStructureSection() {
   }
 
   async function toggleTeamWorkType(teamId: string, workType: string) {
+    if (localStorage.getItem('es_access_token')) {
+      setError('WMS does not currently provide a team work-type assignment API.')
+      return
+    }
     const team = teams.find((t) => t.id === teamId)
     if (!team) return
     const existing = team.workTypes ?? []
@@ -163,7 +181,7 @@ export default function OrgStructureSection() {
 
   // Only super_admin sees the re-run wizard link (DevConfigRoute already
   // gates this page; we double-check on the link in case route guards loosen).
-  const canRerunWizard = profile?.globalRole === 'super_admin'
+  const canRerunWizard = isSuperAdmin
 
   return (
     <section className="mb-6 rounded-2xl border border-line bg-fill-1 p-5">
@@ -211,6 +229,7 @@ export default function OrgStructureSection() {
         <RoleToggleRow
           checked={baseline.teamRoles.hasCoordinator}
           onChange={() => toggleRole('hasCoordinator')}
+          disabled={Boolean(localStorage.getItem('es_access_token')) && !can('teams', 'update')}
           label="Client coordination"
           hint="A team that handles client communication (Client Servicing, Account Management, etc.)."
           saving={savingField === 'teamRoles.hasCoordinator'}
@@ -218,6 +237,7 @@ export default function OrgStructureSection() {
         <RoleToggleRow
           checked={baseline.teamRoles.hasValidator}
           onChange={() => toggleRole('hasValidator')}
+          disabled={Boolean(localStorage.getItem('es_access_token')) && !can('teams', 'update')}
           label="Reviews work"
           hint="A team that validates deliverables before they ship to the client."
           saving={savingField === 'teamRoles.hasValidator'}
@@ -225,6 +245,7 @@ export default function OrgStructureSection() {
         <RoleToggleRow
           checked={baseline.teamRoles.hasSpecialist}
           onChange={() => toggleRole('hasSpecialist')}
+          disabled={Boolean(localStorage.getItem('es_access_token')) && !can('teams', 'update')}
           label="Specialist teams"
           hint="Teams that produce the actual deliverables (Design, Copy, Video, etc.)."
           saving={savingField === 'teamRoles.hasSpecialist'}
@@ -330,7 +351,7 @@ export default function OrgStructureSection() {
                       onChange={(e) =>
                         setTeamRole(team.id, (e.target.value || null) as TeamRoleId | null)
                       }
-                      disabled={savingField === `team:${team.id}`}
+                      disabled={savingField === `team:${team.id}` || (Boolean(localStorage.getItem('es_access_token')) && !can('teams', 'update'))}
                       className="rounded-lg border border-line bg-canvas px-3 py-1.5 text-sm text-fg outline-none transition focus:border-brand-edge focus:ring-2 focus:ring-brand-ring disabled:opacity-60"
                     >
                       <option value="">Uncategorized</option>
@@ -450,12 +471,14 @@ function RoleToggleRow({
   label,
   hint,
   saving,
+  disabled = false,
 }: {
   checked: boolean
   onChange: () => void
   label: string
   hint: string
   saving: boolean
+  disabled?: boolean
 }) {
   return (
     <div className="flex items-start gap-3 rounded-lg border border-line bg-fill-2 p-3">
@@ -464,7 +487,7 @@ function RoleToggleRow({
         role="switch"
         aria-checked={checked}
         onClick={onChange}
-        disabled={saving}
+        disabled={saving || disabled}
         className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full transition ${
           checked ? 'bg-brand-edge' : 'bg-fill-4'
         } disabled:opacity-50`}

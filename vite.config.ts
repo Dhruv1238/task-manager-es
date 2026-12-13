@@ -1,5 +1,6 @@
 import { fileURLToPath, URL } from 'node:url'
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig } from 'vitest/config'
+import { loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 
 // https://vite.dev/config/
@@ -13,6 +14,11 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const isSandbox = env.VITE_IS_SANDBOX === 'true'
   return {
+    test: {
+      // The demo SSR tests are CPU-bound and time out when Vitest saturates
+      // the host with its default worker count. Limit concurrency, not timeouts.
+      maxWorkers: 2,
+    },
     plugins: [react()],
     resolve: {
       alias: [

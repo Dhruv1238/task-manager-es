@@ -7,6 +7,8 @@ import { useAuth } from '../../contexts/AuthContext'
 import { setProjectTeams } from '../../lib/firestore'
 import NewTeamModal from './NewTeamModal'
 import type { Team } from '../../types/models'
+import { setBackendProjectTeams } from '../../lib/backendApi'
+import { usePermissions } from '../../hooks/usePermissions'
 
 interface Props {
   open: boolean
@@ -66,7 +68,8 @@ export default function ManageTeamsModal({
   const { teams } = useAllTeams()
   const { users } = useAllUsers()
   const { user, profile } = useAuth()
-  const isAdmin = profile?.globalRole === 'admin' || profile?.globalRole === 'super_admin'
+  const { isAdmin, can } = usePermissions()
+  const canManageTeams = isAdmin || can('teams', 'update')
 
   const [selected, setSelected] = useState<Set<string>>(new Set(currentTeamIds))
   const [search, setSearch] = useState('')
@@ -133,6 +136,12 @@ export default function ManageTeamsModal({
     setError(null)
     setSubmitting(true)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        await setBackendProjectTeams(token, projectId, Array.from(selected))
+        onClose()
+        return
+      }
       await setProjectTeams({
         projectId,
         projectTitle,
@@ -250,7 +259,7 @@ export default function ManageTeamsModal({
                 </ul>
               )}
             </div>
-            {isAdmin && (
+            {canManageTeams && (
               <button
                 type="button"
                 onClick={() => setNewTeamOpen(true)}

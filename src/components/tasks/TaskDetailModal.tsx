@@ -8,7 +8,7 @@ import TaskDetailContent from './TaskDetailContent'
 export default function TaskDetailModal() {
   const { taskId } = useParams<{ taskId: string }>()
   const navigate = useNavigate()
-  const { task, loading } = useTask(taskId)
+  const { task, loading, refresh } = useTask(taskId)
 
   return (
     <Modal
@@ -22,7 +22,7 @@ export default function TaskDetailModal() {
         // etc.) resets when navigating between tasks in-place — this modal is a
         // single persistent overlay route, so without a key React would reuse
         // the instance and carry stale state (e.g. a stuck "Duplicating…").
-        <TaskDetailContent key={task.id} task={task} />
+        <TaskDetailContent key={task.id} task={task} onBackendMutation={refresh} />
       ) : loading ? (
         <div className="py-10 text-center text-sm text-fg-subtle">Loading task…</div>
       ) : (

@@ -6,11 +6,10 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { onSnapshot } from 'firebase/firestore'
+import { onSnapshot, Timestamp } from 'firebase/firestore'
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   type User as FirebaseUser,
@@ -26,7 +25,9 @@ import {
 import { auth } from '../lib/firebase'
 import { tenantCol, tenantDoc } from '../lib/firestore'
 import { clearAllSyncStateForUser } from '../lib/chatSyncState'
-import type { User as UserProfile } from '../types/models'
+import type { GlobalRole, User as UserProfile } from '../types/models'
+import { getBackendFeatures, getBackendProfileName, getCurrentUser, getEffectiveAccess, searchBackendProfiles, sendOtp as requestOtp, verifyOtp } from '../lib/backendApi'
+import type { BackendApiRecord, BackendProfile } from '../lib/backendApi'
 
 // Thrown during sign-in when the authenticated email has no matching record in
 // the workspace. Signals the auth listener to bounce the session and surface a
@@ -52,11 +53,14 @@ class DeactivatedAccountError extends Error {
 }
 
 type AuthContextValue = {
-  user: FirebaseUser | null
+  user: (Partial<FirebaseUser> & { uid: string; email: string | null; displayName: string | null }) | null
   profile: UserProfile | null
+  backendAccess: Record<string, unknown> | null
+  backendFeatures: Record<string, unknown> | null
   loading: boolean
   signInError: string | null
   signIn: (email: string, password: string) => Promise<void>
+  sendLoginOtp: (email: string) => Promise<void>
   signInWithGoogle: () => Promise<void>
   signOut: () => Promise<void>
   clearSignInError: () => void
@@ -163,13 +167,71 @@ async function upsertUserProfile(u: FirebaseUser): Promise<UserProfile> {
   return resolved.data() as UserProfile
 }
 
+async function resolveBackendUser(accessToken: string, raw: BackendApiRecord, fallbackEmail = '') {
+  const identity = raw.userId ?? raw.uid ?? raw.id
+  const uid = typeof identity === 'string' ? identity : ''
+  if (!uid) throw new Error('WMS current-user response did not contain a user ID.')
+  let upsProfile: BackendProfile | null = null
+  try {
+    upsProfile = (await searchBackendProfiles(accessToken, '', [uid]))[0] ?? null
+  } catch {
+    // A profile lookup must not prevent an otherwise valid UMS login.
+  }
+  const email = raw.email || fallbackEmail || upsProfile?.email || ''
+  const wmsName = [raw.displayName, raw.name].find((value) =>
+    typeof value === 'string' && value.trim() && value.trim().toLowerCase() !== String(email).trim().toLowerCase(),
+  )
+  const globalRole: GlobalRole = raw.globalRole === 'super_admin' || raw.globalRole === 'admin' || raw.globalRole === 'horizontal_lead'
+    ? raw.globalRole
+    : 'user'
+  const createdAt = typeof raw.createdAt === 'string' || typeof raw.createdAt === 'number'
+    ? Timestamp.fromDate(new Date(raw.createdAt))
+    : Timestamp.now()
+  return {
+    uid,
+    email,
+    displayName: getBackendProfileName(upsProfile) || wmsName?.trim() || '',
+    globalRole,
+    teamIds: Array.isArray(raw.teamIds) ? raw.teamIds.filter((teamId): teamId is string => typeof teamId === 'string') : [],
+    createdAt,
+    ...(typeof raw.photoURL === 'string' ? { photoURL: raw.photoURL } : {}),
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<FirebaseUser | null>(null)
+  const [user, setUser] = useState<AuthContextValue['user']>(null)
   const [profile, setProfile] = useState<UserProfile | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => Boolean(localStorage.getItem('es_access_token')) || __IS_SANDBOX__)
   const [signInError, setSignInError] = useState<string | null>(null)
   const [actAsUid, setActAsState] = useState<string | null>(null)
   const [personaProfile, setPersonaProfile] = useState<UserProfile | null>(null)
+  const [backendAccess, setBackendAccess] = useState<Record<string, unknown> | null>(null)
+  const [backendFeatures, setBackendFeatures] = useState<Record<string, unknown> | null>(null)
+
+  useEffect(() => {
+    const token = localStorage.getItem('es_access_token')
+    if (!token) return
+    Promise.all([getCurrentUser(token), getEffectiveAccess(token), getBackendFeatures(token)]).then(async ([raw, access, features]) => {
+      const u = await resolveBackendUser(token, raw)
+      setUser(u)
+      setProfile(u)
+      setBackendAccess(access)
+      setBackendFeatures(features)
+    }).catch((err) => {
+      localStorage.removeItem('es_access_token')
+      localStorage.removeItem('es_refresh_token')
+      setUser(null)
+      setProfile(null)
+      setSignInError(err instanceof Error ? err.message : 'Could not restore session.')
+    })
+      .finally(() => setLoading(false))
+  }, [])
+
+  useEffect(() => {
+    const expire = () => { setUser(null); setProfile(null); setSignInError('Your session expired. Please sign in again.') }
+    window.addEventListener('backend-session-expired', expire)
+    return () => window.removeEventListener('backend-session-expired', expire)
+  }, [])
 
   // Sandbox persona-doc subscription. When actAsUid is set, stream the
   // persona's user doc so `effectiveProfile` reflects their role + team
@@ -188,6 +250,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [actAsUid])
 
   useEffect(() => {
+    if (!__IS_SANDBOX__) return
     return onAuthStateChanged(auth, async (u) => {
       if (!u) {
         setUser(null)
@@ -239,14 +302,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       user,
       profile,
+      backendAccess,
+      backendFeatures,
       loading,
       signInError,
-      signIn: async (email, password) => {
+      sendLoginOtp: async (email) => { setSignInError(null); await requestOtp(email) },
+        signIn: async (email, otp) => {
         setSignInError(null)
-        await signInWithEmailAndPassword(auth, email, password)
+          if (!otp) { await requestOtp(email); return }
+          const session = await verifyOtp(email, otp)
+          localStorage.setItem('es_access_token', session.accessToken)
+          if (session.refreshToken) localStorage.setItem('es_refresh_token', session.refreshToken)
+          const [raw, access, features] = await Promise.all([getCurrentUser(session.accessToken), getEffectiveAccess(session.accessToken), getBackendFeatures(session.accessToken)])
+          const u = await resolveBackendUser(session.accessToken, raw, email)
+          setUser(u)
+          setProfile(u)
+          setBackendAccess(access)
+          setBackendFeatures(features)
       },
       signInWithGoogle: async () => {
         setSignInError(null)
+        if (!__IS_SANDBOX__) throw new Error('Google sign-in is not connected to UMS yet.')
         const provider = new GoogleAuthProvider()
         provider.setCustomParameters({ prompt: 'select_account' })
         await signInWithPopup(auth, provider)
@@ -256,7 +332,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // different login on the same device gets a fresh sync state.
         const uid = user?.uid
         if (uid) clearAllSyncStateForUser(uid)
-        await signOut(auth)
+        localStorage.removeItem('es_access_token')
+        localStorage.removeItem('es_refresh_token')
+        setUser(null)
+        setProfile(null)
+        setBackendAccess(null)
+        setBackendFeatures(null)
+        if (__IS_SANDBOX__) await signOut(auth)
       },
       clearSignInError: () => setSignInError(null),
       actAsUid,
@@ -269,7 +351,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setActAsState(uid)
       },
     }),
-    [user, profile, loading, signInError, actAsUid, personaProfile],
+    [user, profile, backendAccess, backendFeatures, loading, signInError, actAsUid, personaProfile],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

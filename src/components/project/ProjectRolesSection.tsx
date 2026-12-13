@@ -4,6 +4,7 @@ import Avatar from '../ui/Avatar'
 import { setProjectRole } from '../../lib/firestore'
 import type { Project, User } from '../../types/models'
 import type { Workflow } from '../../types/workflow'
+import { setBackendProjectRole } from '../../lib/backendApi'
 
 interface Props {
   project: Project
@@ -26,10 +27,19 @@ export default function ProjectRolesSection({
   actorName,
 }: Props) {
   const [editing, setEditing] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
   const roles = [...(workflow?.projectRoles ?? [])].sort((a, b) => a.order - b.order)
   if (roles.length === 0) return null
 
-  function save(roleId: string, value: string | string[] | null) {
+  async function save(roleId: string, value: string | string[] | null) {
+    const token = localStorage.getItem('es_access_token')
+    if (token) {
+      try {
+        setError(null)
+        await setBackendProjectRole(token, project.id, roleId, Array.isArray(value) ? value : value ? [value] : [])
+      } catch (e) { setError(e instanceof Error ? e.message : 'Could not update project role.') }
+      return
+    }
     void setProjectRole({
       projectId: project.id,
       projectTitle: project.title,
@@ -52,6 +62,7 @@ export default function ProjectRolesSection({
     <div>
       <h2 className="mb-3 text-sm font-medium uppercase tracking-wider text-fg-subtle">Roles</h2>
       <div className="space-y-3 rounded-2xl border border-line bg-card p-5 text-sm">
+        {error && <div role="alert" className="text-xs text-tone-danger-fg">{error}</div>}
         {roles.map((role) => {
           const assigned = project.roleAssignments?.[role.id]
           const uids = Array.isArray(assigned) ? assigned : assigned ? [assigned] : []
@@ -76,7 +87,7 @@ export default function ProjectRolesSection({
                     <UserPicker
                       mode="multi"
                       value={uids}
-                      onChange={(v) => save(role.id, v)}
+                      onChange={(v) => void save(role.id, v)}
                       placeholder={`Assign ${role.label}`}
                       allowCreate
                     />
@@ -84,7 +95,7 @@ export default function ProjectRolesSection({
                     <UserPicker
                       mode="single"
                       value={uids[0] ?? null}
-                      onChange={(v) => save(role.id, v)}
+                      onChange={(v) => void save(role.id, v)}
                       placeholder={`Assign ${role.label}`}
                       allowCreate
                     />

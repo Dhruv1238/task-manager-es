@@ -145,8 +145,10 @@ function App() {
           </Route>
           {/* Setup + Roles EDIT the permission system itself — kept super_admin
             * only (a settings.update role must not be able to escalate). */}
-          <Route element={<SuperAdminRoute />}>
+          <Route element={<SuperAdminRoute backendCapabilities={['tenant_configure']} />}>
             <Route path="/admin/setup" element={<OrgSetupWizard />} />
+          </Route>
+          <Route element={<SuperAdminRoute backendCapabilities={['role_define', 'role_assign']} />}>
             <Route path="/admin/roles" element={<RolesHierarchy />} />
           </Route>
           {/* Workflow authoring is config-driven (workflows module). The flow

@@ -24,7 +24,7 @@ import { usePermissions } from '../hooks/usePermissions'
 const APP_NAME = 'HIVE'
 
 function initialsFor(user: { displayName?: string | null; email?: string | null }): string {
-  const source = user.displayName || user.email || '?'
+  const source = user.displayName?.trim() || '?'
   const parts = source.split(/[\s@._-]+/).filter(Boolean)
   const letters = parts.slice(0, 2).map((p) => p[0]?.toUpperCase() ?? '')
   return letters.join('') || '?'

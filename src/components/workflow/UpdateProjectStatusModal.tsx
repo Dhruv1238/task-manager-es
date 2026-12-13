@@ -10,6 +10,7 @@ import {
 } from '../../lib/projectStatus'
 import type { Project, ProjectStatus } from '../../types/models'
 import type { FlowType } from '../../types/workflow'
+import { setBackendProjectStatus } from '../../lib/backendApi'
 
 interface Props {
   open: boolean
@@ -106,6 +107,12 @@ export default function UpdateProjectStatusModal({
     setSubmitting(true)
     setError(null)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        await setBackendProjectStatus(token, project.id, next, note.trim())
+        onClose()
+        return
+      }
       await updateProjectStatus({
         projectId: project.id,
         projectTitle: project.title,
