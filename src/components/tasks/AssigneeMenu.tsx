@@ -8,6 +8,8 @@ interface Props {
   users: Map<string, User>
   teams: Map<string, Team>
   onChange: (next: { assigneeId: string | null; assigneeName: string | null }) => void | Promise<void>
+  profileLoading?: boolean
+  profileError?: string | null
   // Read-only mode renders the same chip without the menu affordance — the
   // meta row looks identical for viewers who can't reassign.
   disabled?: boolean
@@ -24,7 +26,7 @@ interface Props {
  * "Unassigned" is a real option: a team-level task with no explicit assignee
  * is implicitly owned by the team lead (getEffectiveAssignee).
  */
-export default function AssigneeMenu({ task, users, teams, onChange, disabled = false }: Props) {
+export default function AssigneeMenu({ task, users, teams, onChange, disabled = false, profileLoading = false, profileError = null }: Props) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -132,7 +134,15 @@ export default function AssigneeMenu({ task, users, teams, onChange, disabled = 
             </span>
             {!task.assigneeId && <Check />}
           </button>
-          {candidates.map((u) => {
+          {profileError ? (
+            <div role="alert" className="px-3 py-3 text-xs text-tone-danger-fg">
+              Could not load team members: {profileError}
+            </div>
+          ) : profileLoading ? (
+            <div role="status" className="px-3 py-3 text-xs text-fg-subtle">Loading team members…</div>
+          ) : candidates.length === 0 ? (
+            <div className="px-3 py-3 text-xs text-fg-subtle">No eligible team members found.</div>
+          ) : candidates.map((u) => {
             const active = u.uid === task.assigneeId
             return (
               <button

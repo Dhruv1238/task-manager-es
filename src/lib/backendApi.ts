@@ -7,8 +7,11 @@ const UPS_URL = import.meta.env.VITE_UPS_BASE_URL ?? 'https://user-profile-servi
 const CLIENT_ID = import.meta.env.VITE_TENANT_ID ?? ''
 const EVENT_ID = import.meta.env.VITE_EVENT_ID ?? ''
 const requestKeys = new Map<string, string>()
+const inFlightGetRequests = new Map<string, Promise<unknown>>()
 const profileSearchCache = new Map<string, { expiresAt: number; profiles: BackendProfile[] }>()
 const profileSearchInFlight = new Map<string, Promise<BackendProfile[]>>()
+const MAX_SAFE_GET_RETRIES = 2
+const MAX_PARALLEL_GROUP_MEMBER_REQUESTS = 4
 
 export interface BackendCompanyRole extends Record<string, unknown> {
   id: string
@@ -75,12 +78,14 @@ export interface BackendApiRecord extends Record<string, unknown> {
 
 export interface BackendWorkItem extends BackendApiRecord { id: string; title?: string; name?: string }
 export interface BackendProject extends BackendApiRecord { id?: string; spaceId?: string }
-export interface BackendGroup extends BackendApiRecord { id: string }
+/** Principal.id is internal; externalSubject is the group/team ID accepted by team routes. */
+export interface BackendGroup extends BackendApiRecord { id: string; externalSubject: string }
+export interface BackendCreatedGroup { principalId: string; teamId: string }
 export interface BackendReview extends BackendApiRecord { workItemId: string }
 export interface BackendProjectHistoryEvent extends BackendApiRecord { kind?: string; occurredAt?: BackendDate; actorUserId?: string; detail?: unknown }
 export interface BackendMappedTask extends Task { version?: number; fields?: Record<string, unknown> }
 export interface BackendMappedProject extends Project { stageId?: string; stageName?: string; backendVersion?: number }
-export interface BackendMappedTeam extends Team { parentTeamId?: string | null; backendTeamRoleId?: string | null }
+export interface BackendMappedTeam extends Team { backendPrincipalId: string; parentTeamId?: string | null; backendTeamRoleId?: string | null }
 
 function stableRequestKey(scope: string, value: unknown): string {
   const identity = `${scope}:${JSON.stringify(value)}`
@@ -92,29 +97,83 @@ function stableRequestKey(scope: string, value: unknown): string {
 export type BackendSession = { accessToken: string; refreshToken?: string; tokenType?: string }
 
 async function request<T>(base: string, path: string, init: RequestInit = {}, clientId = false): Promise<T> {
-  const makeRequest = (accessToken?: string) => fetch(`${base}${path}`, {
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(clientId && CLIENT_ID ? { x_client_id: CLIENT_ID } : {}),
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-      ...(init.headers ?? {}),
-    },
-  })
-  const response = await makeRequest(localStorage.getItem('es_access_token') ?? undefined)
-  if (response.status === 401 && base !== UMS_URL) {
-    localStorage.removeItem('es_access_token')
-    localStorage.removeItem('es_refresh_token')
-    window.dispatchEvent(new Event('backend-session-expired'))
+  const method = (init.method ?? 'GET').toUpperCase()
+  const storedToken = localStorage.getItem('es_access_token') ?? undefined
+  const suppliedAuthorization = new Headers(init.headers).get('Authorization')
+  const authorization = suppliedAuthorization ?? (storedToken ? `Bearer ${storedToken}` : '')
+  const requestKey = `${base}${path}|${authorization}|${clientId ? CLIENT_ID : ''}`
+  if (method === 'GET') {
+    const inFlight = inFlightGetRequests.get(requestKey)
+    if (inFlight) return inFlight as Promise<T>
   }
-  const body = await response.json().catch(() => null)
-  if (!response.ok) {
-    const code = body?.code ?? body?.msgid
-    const detail = body?.detail ?? body?.msg ?? body?.message
-    throw new Error([code, detail].filter(Boolean).join(': ') || `Request failed (${response.status})`)
+
+  const run = async (): Promise<T> => {
+    for (let attempt = 0; ; attempt += 1) {
+      let response: Response
+      try {
+        response = await fetch(`${base}${path}`, {
+          ...init,
+          headers: {
+            Accept: 'application/json',
+            ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+            ...(clientId && CLIENT_ID ? { x_client_id: CLIENT_ID } : {}),
+            ...(storedToken ? { Authorization: `Bearer ${storedToken}` } : {}),
+            ...(init.headers ?? {}),
+          },
+        })
+      } catch (error) {
+        if (method === 'GET' && attempt < MAX_SAFE_GET_RETRIES) {
+          await wait(500 * 2 ** attempt)
+          continue
+        }
+        throw error
+      }
+
+      if (response.status === 401 && base !== UMS_URL) {
+        localStorage.removeItem('es_access_token')
+        localStorage.removeItem('es_refresh_token')
+        window.dispatchEvent(new Event('backend-session-expired'))
+      }
+      const body = await response.json().catch(() => null)
+      if (response.status === 429 && method === 'GET' && attempt < MAX_SAFE_GET_RETRIES) {
+        await wait(retryAfterMilliseconds(response.headers.get('Retry-After'), attempt))
+        continue
+      }
+      if ([502, 503, 504].includes(response.status) && method === 'GET' && attempt < MAX_SAFE_GET_RETRIES) {
+        await wait(500 * 2 ** attempt)
+        continue
+      }
+      if (!response.ok) {
+        const code = body?.code ?? body?.msgid
+        const detail = body?.detail ?? body?.msg ?? body?.message
+        throw new Error([code, detail].filter(Boolean).join(': ') || `Request failed (${response.status})`)
+      }
+      return body as T
+    }
   }
-  return body as T
+
+  if (method !== 'GET') return run()
+  const pending = run()
+  inFlightGetRequests.set(requestKey, pending)
+  try {
+    return await pending
+  } finally {
+    if (inFlightGetRequests.get(requestKey) === pending) inFlightGetRequests.delete(requestKey)
+  }
+}
+
+function wait(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds))
+}
+
+function retryAfterMilliseconds(header: string | null, attempt: number): number {
+  if (header !== null) {
+    const seconds = Number(header)
+    if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000)
+    const dateMilliseconds = Date.parse(header)
+    if (Number.isFinite(dateMilliseconds)) return Math.max(0, dateMilliseconds - Date.now())
+  }
+  return 500 * 2 ** attempt
 }
 
 function payload<T>(response: T | { data?: T }): T {
@@ -147,6 +206,27 @@ function timestampFrom(value: BackendDate | undefined): Timestamp | undefined {
 
 function stringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+}
+
+async function mapWithConcurrency<T, U>(items: T[], concurrency: number, mapper: (item: T) => Promise<U>): Promise<U[]> {
+  const results = new Array<U>(items.length)
+  let nextIndex = 0
+  let failed = false
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (true) {
+      if (failed) return
+      const index = nextIndex++
+      if (index >= items.length) return
+      try {
+        results[index] = await mapper(items[index])
+      } catch (error) {
+        failed = true
+        throw error
+      }
+    }
+  })
+  await Promise.all(workers)
+  return results
 }
 
 function mapBackendAttachment(value: BackendApiRecord): Attachment | null {
@@ -269,7 +349,8 @@ export function mapBackendProject(project: BackendProject): BackendMappedProject
 export function mapBackendGroup(group: BackendGroup): BackendMappedTeam {
   const memberIds = [...stringArray(group.memberUserIds ?? group.memberIds), ...(group.members ?? []).flatMap((member) => [member.userId, member.id].filter((id): id is string => typeof id === 'string')), ...(group.leadUserId ? [group.leadUserId] : []), ...(typeof group.lead?.userId === 'string' ? [group.lead.userId] : [])]
   return {
-    id: group.id,
+    id: group.externalSubject,
+    backendPrincipalId: group.id,
     name: group.displayName ?? group.name ?? 'Team',
     description: group.description ?? '',
     status: String(group.status ?? 'ACTIVE').toLowerCase() === 'active' ? 'active' : 'deactivated',
@@ -361,13 +442,13 @@ export async function getBackendFeatures(accessToken: string): Promise<BackendAp
   return payload<BackendApiRecord>(await request<BackendApiRecord>(WMS_URL, '/api/v1/me/features', { headers: { Authorization: `Bearer ${accessToken}` } }))
 }
 
-async function listGroupMembers(accessToken: string, groupId: string): Promise<string[]> {
+async function listGroupMembers(accessToken: string, teamId: string): Promise<string[]> {
   const ids: string[] = []
   let cursor: string | null = null
   do {
     const query = new URLSearchParams({ limit: '200' })
     if (cursor) query.set('cursor', cursor)
-    const response = await request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, `/api/v1/principals/${encodeURIComponent(groupId)}/members?${query}`, { headers: { Authorization: `Bearer ${accessToken}` } })
+    const response = await request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, `/api/v1/principals/${encodeURIComponent(teamId)}/members?${query}`, { headers: { Authorization: `Bearer ${accessToken}` } })
     const data = payload(response)
     ids.push(...recordsFrom(data, 'items', 'members').flatMap((member) => typeof member.userId === 'string' ? [member.userId] : []))
     const page: BackendPage = !Array.isArray(response) ? response.metaData?.page ?? (isRecord(data) && isRecord(data.page) ? data.page : undefined) ?? {} : {}
@@ -386,7 +467,7 @@ export async function listBackendGroups(accessToken: string): Promise<BackendMap
     if (cursor) query.set('cursor', cursor)
     const response = await request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, `/api/v1/principals?${query}`, { headers: { Authorization: `Bearer ${accessToken}` } })
     const data = payload(response)
-    all.push(...recordsFrom(data, 'items', 'principals').filter((group): group is BackendGroup => typeof group.id === 'string'))
+    all.push(...recordsFrom(data, 'items', 'principals').filter((group): group is BackendGroup => typeof group.id === 'string' && typeof group.externalSubject === 'string'))
     const page: BackendPage = !Array.isArray(response) ? response.metaData?.page ?? (isRecord(data) && isRecord(data.page) ? data.page : undefined) ?? {} : {}
     cursor = page.nextCursor ?? null
     more = page.hasMore ?? !!cursor
@@ -400,43 +481,46 @@ export async function listBackendGroups(accessToken: string): Promise<BackendMap
   const roleRows = recordsFrom(payload(rolesResponse), 'items')
   const parentById = new Map<string, string | null>()
   for (const row of tree) if (typeof row.teamId === 'string') parentById.set(row.teamId, typeof row.parentTeamId === 'string' ? row.parentTeamId : null)
-  return Promise.all(all.map(async (group) => {
-    const groupId = group.id
-    const role = roleRows.find((row) => row.teamIds?.includes(groupId))
-    const memberUserIds = await listGroupMembers(accessToken, groupId)
-    return mapBackendGroup({ ...group, memberUserIds, parentTeamId: parentById.get(groupId) ?? null, teamRoleId: role?.id ?? null })
-  }))
+  return mapWithConcurrency(all, MAX_PARALLEL_GROUP_MEMBER_REQUESTS, async (group) => {
+    const teamId = group.externalSubject
+    const role = roleRows.find((row) => row.teamIds?.includes(teamId))
+    const memberUserIds = await listGroupMembers(accessToken, teamId)
+    return mapBackendGroup({ ...group, memberUserIds, parentTeamId: parentById.get(teamId) ?? null, teamRoleId: role?.id ?? null })
+  })
 }
 
-export async function createBackendGroup(accessToken: string, name: string, externalSubject: string, idempotencyKey: string = crypto.randomUUID()): Promise<BackendApiRecord> {
-  const created = payload<BackendApiRecord>(await request<BackendApiRecord>(WMS_URL, '/api/v1/principals', { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Idempotency-Key': idempotencyKey }, body: JSON.stringify({ kind: 'GROUP', displayName: name, externalSubject }) }))
+export async function createBackendGroup(accessToken: string, name: string, externalSubject: string, idempotencyKey: string = stableRequestKey('group-create', externalSubject)): Promise<BackendCreatedGroup> {
+  const created = payload<BackendGroup>(await request<BackendGroup>(WMS_URL, '/api/v1/principals', { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Idempotency-Key': idempotencyKey }, body: JSON.stringify({ kind: 'GROUP', displayName: name, externalSubject }) }))
+  if (typeof created?.id !== 'string' || typeof created.externalSubject !== 'string') {
+    throw new Error('WMS team creation response must include principal id and externalSubject.')
+  }
   window.dispatchEvent(new Event('backend-teams-changed'))
-  return created
+  return { principalId: created.id, teamId: created.externalSubject }
 }
 
-export async function setBackendGroupLead(accessToken: string, groupId: string, leadUserId: string | null): Promise<BackendApiRecord> {
-  const result = payload<BackendApiRecord>(await request<BackendApiRecord>(WMS_URL, `/api/v1/principals/${encodeURIComponent(groupId)}/lead`, { method: 'PUT', headers: { Authorization: `Bearer ${accessToken}` }, body: JSON.stringify({ leadUserId }) }))
+export async function setBackendGroupLead(accessToken: string, teamId: string, leadUserId: string | null): Promise<BackendApiRecord> {
+  const result = payload<BackendApiRecord>(await request<BackendApiRecord>(WMS_URL, `/api/v1/principals/${encodeURIComponent(teamId)}/lead`, { method: 'PUT', headers: { Authorization: `Bearer ${accessToken}` }, body: JSON.stringify({ leadUserId }) }))
   window.dispatchEvent(new Event('backend-teams-changed'))
   return result
 }
 
-export async function setBackendGroupMember(accessToken: string, groupId: string, userId: string, add: boolean): Promise<void> {
-  await request<unknown>(WMS_URL, `/api/v1/principals/${encodeURIComponent(groupId)}/members/${encodeURIComponent(userId)}`, { method: add ? 'PUT' : 'DELETE', headers: { Authorization: `Bearer ${accessToken}` } })
+export async function setBackendGroupMember(accessToken: string, teamId: string, userId: string, add: boolean): Promise<void> {
+  await request<unknown>(WMS_URL, `/api/v1/principals/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`, { method: add ? 'PUT' : 'DELETE', headers: { Authorization: `Bearer ${accessToken}` } })
   window.dispatchEvent(new Event('backend-teams-changed'))
 }
 
-export async function patchBackendGroup(accessToken: string, groupId: string, update: { displayName?: string; status?: 'ACTIVE' | 'SUSPENDED' | 'DELETED' }): Promise<void> {
-  await request<unknown>(WMS_URL, `/api/v1/principals/${encodeURIComponent(groupId)}`, { method: 'PATCH', headers: { Authorization: `Bearer ${accessToken}`, 'Idempotency-Key': stableRequestKey(`principal:${groupId}`, update) }, body: JSON.stringify(update) })
+export async function patchBackendGroup(accessToken: string, principalId: string, update: { displayName?: string; status?: 'ACTIVE' | 'SUSPENDED' | 'DELETED' }): Promise<void> {
+  await request<unknown>(WMS_URL, `/api/v1/principals/${encodeURIComponent(principalId)}`, { method: 'PATCH', headers: { Authorization: `Bearer ${accessToken}`, 'Idempotency-Key': stableRequestKey(`principal:${principalId}`, update) }, body: JSON.stringify(update) })
   window.dispatchEvent(new Event('backend-teams-changed'))
 }
 
-export async function setBackendTeamParent(accessToken: string, groupId: string, parentTeamId: string | null): Promise<void> {
-  await request<unknown>(WMS_URL, `/api/v1/principals/${encodeURIComponent(groupId)}/parent-team`, { method: 'PUT', headers: { Authorization: `Bearer ${accessToken}` }, body: JSON.stringify({ parentTeamId }) })
+export async function setBackendTeamParent(accessToken: string, teamId: string, parentTeamId: string | null): Promise<void> {
+  await request<unknown>(WMS_URL, `/api/v1/principals/${encodeURIComponent(teamId)}/parent-team`, { method: 'PUT', headers: { Authorization: `Bearer ${accessToken}` }, body: JSON.stringify({ parentTeamId }) })
   window.dispatchEvent(new Event('backend-teams-changed'))
 }
 
-export async function setBackendTeamRole(accessToken: string, groupId: string, teamRoleId: string | null): Promise<void> {
-  await request<unknown>(WMS_URL, `/api/v1/principals/${encodeURIComponent(groupId)}/team-role`, { method: 'PUT', headers: { Authorization: `Bearer ${accessToken}` }, body: JSON.stringify({ teamRoleId }) })
+export async function setBackendTeamRole(accessToken: string, teamId: string, teamRoleId: string | null): Promise<void> {
+  await request<unknown>(WMS_URL, `/api/v1/principals/${encodeURIComponent(teamId)}/team-role`, { method: 'PUT', headers: { Authorization: `Bearer ${accessToken}` }, body: JSON.stringify({ teamRoleId }) })
   window.dispatchEvent(new Event('backend-teams-changed'))
 }
 

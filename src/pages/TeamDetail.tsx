@@ -147,7 +147,8 @@ export default function TeamDetail() {
     try {
       const token = localStorage.getItem('es_access_token')
       if (token) {
-        await patchBackendGroup(token, currentTeam.id, { status: nextStatus === 'active' ? 'ACTIVE' : 'SUSPENDED' })
+        if (!currentTeam.backendPrincipalId) throw new Error('WMS principal ID is unavailable for this team.')
+        await patchBackendGroup(token, currentTeam.backendPrincipalId, { status: nextStatus === 'active' ? 'ACTIVE' : 'SUSPENDED' })
       } else {
         await setTeamStatus({
           teamId: currentTeam.id,

@@ -61,6 +61,7 @@ export default function UserPicker(props: Props) {
   const { users, loading: usersLoading, searchError, searchUsers, getUsersByIds } = useAllUsers()
   const { profile } = useAuth()
   const backendMode = Boolean(localStorage.getItem('es_access_token'))
+  const includeUidsKey = includeUids?.join('\u0000')
   const canCreate = allowCreate && !backendMode && (profile?.globalRole === 'admin' || profile?.globalRole === 'super_admin')
 
   const [open, setOpen] = useState(false)
@@ -139,10 +140,15 @@ export default function UserPicker(props: Props) {
   }, [open])
 
   useEffect(() => {
-    if (!open || includeUids?.length) return
+    if (!open || includeUidsKey === undefined || includeUidsKey.length === 0) return
+    void getUsersByIds(includeUidsKey.split('\u0000'))
+  }, [open, includeUidsKey, getUsersByIds])
+
+  useEffect(() => {
+    if (!open || includeUidsKey !== undefined) return
     const timer = window.setTimeout(() => { void searchUsers(search) }, 250)
     return () => window.clearTimeout(timer)
-  }, [open, search, includeUids, searchUsers])
+  }, [open, search, includeUidsKey, searchUsers])
 
   const userById = useMemo(() => {
     const m = new Map<string, User>()
@@ -336,7 +342,7 @@ export default function UserPicker(props: Props) {
             <div className="max-h-44 overflow-y-auto py-1">
               {usersLoading ? (
                 <div role="status" className="px-4 py-6 text-center text-sm text-fg-subtle">Loading users…</div>
-              ) : searchError ? (
+              ) : searchError && includeUidsKey !== '' ? (
                 <div role="alert" className="px-4 py-6 text-center text-sm text-tone-danger-fg">Could not load users: {searchError}</div>
               ) : filtered.length === 0 ? (
                 <div className="px-4 py-6 text-center text-sm text-fg-subtle">

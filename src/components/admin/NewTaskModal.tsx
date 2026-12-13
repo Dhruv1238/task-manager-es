@@ -100,9 +100,12 @@ export default function NewTaskModal({
 
   const selectedTeam = teamId ? teamById.get(teamId) : undefined
   // Eligible assignees = team lead + members; fed to UserPicker as includeUids.
-  const teamMemberUids = selectedTeam
-    ? Array.from(new Set([selectedTeam.leadId, ...selectedTeam.memberIds]))
-    : []
+  const teamLeadId = selectedTeam?.leadId
+  const selectedTeamMemberIds = selectedTeam?.memberIds
+  const teamMemberUids = useMemo(
+    () => Array.from(new Set([teamLeadId, ...(selectedTeamMemberIds ?? [])].filter((id): id is string => Boolean(id)))),
+    [teamLeadId, selectedTeamMemberIds],
+  )
 
   async function handleSubmit() {
     if (!user) return
@@ -147,7 +150,7 @@ export default function NewTaskModal({
           priority: priority === 'high' ? 3 : priority === 'low' ? 1 : 2,
           ...(dueDate ? { dueAt: new Date(dueDate).toISOString() } : {}),
           ...(teamId ? { teamId } : {}),
-          ...(assignee ? { assigneeUserId: assignee.uid } : {}),
+          ...(assigneeId ? { assigneeUserId: assigneeId } : {}),
           estimateMinutes: draftToMinutes(estimate),
           idempotencyKey: createRequestKey.current ?? (createRequestKey.current = crypto.randomUUID()),
         })
@@ -267,6 +270,7 @@ export default function NewTaskModal({
             <label htmlFor="task-team" className="text-sm font-medium text-fg-muted">
               Team
             </label>
+            {/* Existing task creation permits any active organization team; it does not scope choices to project.teamIds. */}
             <TeamPicker
               id="task-team"
               value={teamId}

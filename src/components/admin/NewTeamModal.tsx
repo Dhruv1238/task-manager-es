@@ -30,7 +30,7 @@ export default function NewTeamModal({ open, onClose, onCreated }: Props) {
   const [memberIds, setMemberIds] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const backendCreateRef = useRef<{ key: string; groupId?: string } | null>(null)
+  const backendCreateRef = useRef<{ key: string; principalId?: string; teamId?: string } | null>(null)
 
   useEffect(() => {
     if (!open) {
@@ -66,18 +66,18 @@ export default function NewTeamModal({ open, onClose, onCreated }: Props) {
         if (description.trim()) throw new Error('WMS does not support a team description. Clear the description to create this team.')
         const operation = backendCreateRef.current ?? { key: crypto.randomUUID() }
         backendCreateRef.current = operation
-        let groupId = operation.groupId
-        if (!groupId) {
+        let teamId = operation.teamId
+        if (!teamId) {
           const response = await createBackendGroup(token, trimmedName, `team-${operation.key}`, operation.key)
-          groupId = response.id
-          backendCreateRef.current = { ...operation, groupId }
+          teamId = response.teamId
+          backendCreateRef.current = { ...operation, principalId: response.principalId, teamId }
         }
-        if (!groupId) throw new Error('WMS did not return the new team ID.')
-        await setBackendGroupLead(token, groupId, leadId)
-        await Promise.all(finalMembers.map((id) => setBackendGroupMember(token, groupId, id, true)))
+        if (!teamId) throw new Error('WMS did not return the new team ID.')
+        await setBackendGroupLead(token, teamId, leadId)
+        await Promise.all(finalMembers.map((id) => setBackendGroupMember(token, teamId, id, true)))
         onClose()
-        if (onCreated) onCreated(groupId)
-        else navigate(`/teams/${groupId}`)
+        if (onCreated) onCreated(teamId)
+        else navigate(`/teams/${teamId}`)
         return
       }
       const teamId = await addTeam({

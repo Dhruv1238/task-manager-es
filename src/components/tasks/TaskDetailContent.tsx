@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Timestamp } from 'firebase/firestore'
 import { useAllTeams } from '../../hooks/useAllTeams'
@@ -161,8 +161,8 @@ function SubtaskRow({ task, users }: { task: Task; users: Map<string, User> }) {
 }
 
 export default function TaskDetailContent({ task, onBackendMutation }: Props) {
-  const { teams } = useAllTeams()
-  const { users } = useAllUsers()
+  const { teams, loading: teamsLoading, error: teamsError } = useAllTeams()
+  const { users, getUsersByIds, loading: usersLoading, searchError: usersError } = useAllUsers()
   const { subtasks, loading: subtasksLoading, error: subtasksError, refresh: refreshSubtasks } = useSubtasks(task.id)
   const { isAdmin, isProjectOwner, isTeamLead } = usePermissions(task.projectId, task.teamId)
   const taskPerms = useTaskPermissions(task)
@@ -205,6 +205,15 @@ export default function TaskDetailContent({ task, onBackendMutation }: Props) {
     () => teams.find((t) => t.id === task.teamId) ?? null,
     [teams, task.teamId],
   )
+  const assigneeProfileIdsKey = Array.from(new Set([
+    ...(team ? [team.leadId, ...team.memberIds] : []),
+    task.assigneeId ?? '',
+  ].filter(Boolean))).sort().join('\u0000')
+
+  useEffect(() => {
+    if (!localStorage.getItem('es_access_token') || !assigneeProfileIdsKey) return
+    void getUsersByIds(assigneeProfileIdsKey.split('\u0000'))
+  }, [assigneeProfileIdsKey, getUsersByIds])
 
   const userById = useMemo(() => {
     const m = new Map<string, User>()
@@ -511,6 +520,8 @@ export default function TaskDetailContent({ task, onBackendMutation }: Props) {
             task={task}
             users={userById}
             teams={teamById}
+            profileLoading={teamsLoading || usersLoading}
+            profileError={teamsError ?? usersError}
             onChange={handleAssigneeChange}
             disabled={!canEdit}
           />

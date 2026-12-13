@@ -90,6 +90,7 @@ export default function Step4TeamMapping({
   const [inlineAddDescription, setInlineAddDescription] = useState('')
   const [inlineAddSubmitting, setInlineAddSubmitting] = useState(false)
   const [inlineAddError, setInlineAddError] = useState<string | null>(null)
+  const inlineCreateRef = useRef<{ name: string; externalSubject: string; idempotencyKey: string } | null>(null)
 
   // Auto-scroll the newest bubble into view as the conversation grows. Fires
   // when the operator picks a path, switches paths, or stages/unstages a
@@ -271,8 +272,8 @@ export default function Step4TeamMapping({
           throw new Error('WMS team creation does not support descriptions. Clear each description before creating teams.')
         }
         for (const team of stagedManualTeams) {
-          const response = await createBackendGroup(token, team.name.trim(), `team-${crypto.randomUUID()}`)
-          if (!response.id) throw new Error('WMS did not return a team ID.')
+          const response = await createBackendGroup(token, team.name.trim(), `team-${team.tempKey}`, team.tempKey)
+          if (!response.teamId || !response.principalId) throw new Error('WMS did not return both team and principal IDs.')
         }
         setStagedManualTeams([])
         setEmptyMode('idle')
@@ -306,8 +307,17 @@ export default function Step4TeamMapping({
       const token = localStorage.getItem('es_access_token')
       if (token) {
         if (inlineAddDescription.trim()) throw new Error('WMS team creation does not support descriptions. Clear the description before creating this team.')
-        const response = await createBackendGroup(token, trimmedName, `team-${crypto.randomUUID()}`)
-        if (!response.id) throw new Error('WMS did not return a team ID.')
+        if (!inlineCreateRef.current || inlineCreateRef.current.name !== trimmedName) {
+          inlineCreateRef.current = {
+            name: trimmedName,
+            externalSubject: `team-${crypto.randomUUID()}`,
+            idempotencyKey: crypto.randomUUID(),
+          }
+        }
+        const operation = inlineCreateRef.current
+        const response = await createBackendGroup(token, trimmedName, operation.externalSubject, operation.idempotencyKey)
+        if (!response.teamId || !response.principalId) throw new Error('WMS did not return both team and principal IDs.')
+        inlineCreateRef.current = null
         setInlineAddName('')
         setInlineAddDescription('')
         setShowInlineAdd(false)
