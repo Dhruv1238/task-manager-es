@@ -25,6 +25,7 @@ import { useData } from '../data/useData'
 import { type Finding } from '../engine/runScript'
 import { useRun } from '../engine/useRun'
 import { fmtDate, refLabel } from '../lib/format'
+import { keptPartsLine, runFailure } from '../lib/runFailure'
 import { useTenderExtras } from '../live/feedback'
 import { useDemoStore } from '../state/store'
 import AiOrb from '../ui/AiOrb'
@@ -145,6 +146,9 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
       },
     },
   )
+  // A failed run in plain words, and whether the service kept the sections it had finished.
+  const failure = runFailure(run.error)
+  const keptParts = keptPartsLine((summary?.latestRun as { partsSaved?: unknown[] } | null | undefined)?.partsSaved)
 
   const begin = useCallback(() => {
     store.setStatus(id, 'analyzing')
@@ -356,10 +360,15 @@ function Workspace({ feed, bundle, summary }: { feed: FeedItem; bundle?: TenderB
                 <TriangleAlert size={18} className="mt-0.5 shrink-0 text-tone-danger-fg" aria-hidden />
                 <div className="min-w-0 flex-1 basis-64">
                   <div className="text-sm font-semibold text-tone-danger-fg">Kieth could not finish this run</div>
-                  <div className="mt-0.5 text-xs text-tone-danger-fg">
-                    {bundle ? 'The last report is unchanged. Run it again, or keep working from the last report.' : 'Nothing was saved. Run it again.'}
+                  {/* what happened and what to do, in plain words; the service's own text sits under Details */}
+                  <div data-run-failure className="mt-0.5 text-xs leading-relaxed text-tone-danger-fg">
+                    {failure.what} {failure.next}
+                    {bundle ? ' The last report is unchanged, so you can keep working from it.' : keptParts ? ` ${keptParts}` : ''}
                   </div>
-                  <div className="mt-1.5 break-words font-mono text-[11px] text-tone-danger-fg/80">{run.error}</div>
+                  <details className="mt-1.5 text-[11px] text-tone-danger-fg/80">
+                    <summary className="cursor-pointer select-none font-medium">Details for the HIVE team</summary>
+                    <div className="mt-1 break-words font-mono">{run.error}</div>
+                  </details>
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-2">
                   {bundle && (
