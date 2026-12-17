@@ -4,6 +4,7 @@ import FieldValue from '../fields/FieldValue'
 import { setProjectField } from '../../lib/firestore'
 import type { Project, User } from '../../types/models'
 import type { CustomFieldDef, Workflow } from '../../types/workflow'
+import { setBackendProjectField } from '../../lib/backendApi'
 
 interface Props {
   project: Project
@@ -29,6 +30,7 @@ export default function ProjectFieldsSection({
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState<unknown>(null)
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   const fields = (workflow?.projectFields?.customFields ?? [])
     .filter(
@@ -46,7 +48,14 @@ export default function ProjectFieldsSection({
 
   async function save(f: CustomFieldDef) {
     setSaving(true)
+    setError(null)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        await setBackendProjectField(token, project.id, f.id, draft)
+        setEditing(null)
+        return
+      }
       await setProjectField({
         projectId: project.id,
         projectTitle: project.title,
@@ -56,6 +65,8 @@ export default function ProjectFieldsSection({
         actorName,
       })
       setEditing(null)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save project field.')
     } finally {
       setSaving(false)
     }
@@ -69,6 +80,7 @@ export default function ProjectFieldsSection({
         Project details
       </h2>
       <div className="space-y-3 rounded-2xl border border-line bg-card p-5 text-sm">
+        {error && <div role="alert" className="text-xs text-tone-danger-fg">{error}</div>}
         {fields.map((f) => {
           const isEditing = editing === f.id
           return (

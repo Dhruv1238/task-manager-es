@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { FirebaseError } from 'firebase/app'
 import { Timestamp } from 'firebase/firestore'
 import Modal from '../ui/Modal'
@@ -13,6 +13,7 @@ import { KIND_STYLES } from '../../lib/taskKind'
 import EstimateFields from '../tasks/EstimateFields'
 import { EMPTY_ESTIMATE, draftError, draftToMinutes, type EstimateDraft } from '../../lib/estimateDraft'
 import type { TaskKind, TaskPriority, WorkType } from '../../types/models'
+import { createBackendWorkItem, listBackendWorkItemTypes } from '../../lib/backendApi'
 
 interface Props {
   open: boolean
@@ -54,6 +55,7 @@ export default function NewTaskModal({
   const hierarchyOn = useFeature('taskHierarchy')
   const { teams } = useAllTeams()
   const { users } = useAllUsers()
+  const createRequestKey = useRef<string | null>(null)
 
   const [templateCode, setTemplateCode] = useState<WorkType | typeof CUSTOM>(CUSTOM)
   const [teamId, setTeamId] = useState<string | null>(initialTeamId ?? null)
@@ -69,6 +71,7 @@ export default function NewTaskModal({
 
   useEffect(() => {
     if (open) {
+      createRequestKey.current = null
       setTemplateCode(CUSTOM)
       setTeamId(initialTeamId ?? null)
       setAssigneeId(null)
@@ -97,9 +100,12 @@ export default function NewTaskModal({
 
   const selectedTeam = teamId ? teamById.get(teamId) : undefined
   // Eligible assignees = team lead + members; fed to UserPicker as includeUids.
-  const teamMemberUids = selectedTeam
-    ? Array.from(new Set([selectedTeam.leadId, ...selectedTeam.memberIds]))
-    : []
+  const teamLeadId = selectedTeam?.leadId
+  const selectedTeamMemberIds = selectedTeam?.memberIds
+  const teamMemberUids = useMemo(
+    () => Array.from(new Set([teamLeadId, ...(selectedTeamMemberIds ?? [])].filter((id): id is string => Boolean(id)))),
+    [teamLeadId, selectedTeamMemberIds],
+  )
 
   async function handleSubmit() {
     if (!user) return
@@ -130,6 +136,28 @@ export default function NewTaskModal({
     setSubmitting(true)
     try {
       const assignee = assigneeId ? userById.get(assigneeId) : undefined
+      const backendToken = localStorage.getItem('es_access_token')
+      if (backendToken) {
+        const types = await listBackendWorkItemTypes(backendToken)
+        const desired = (hierarchyOn ? kind : 'task').toLowerCase()
+        const type = types.find((candidate) => String(candidate.key ?? candidate.name ?? '').toLowerCase() === desired)
+        if (!type?.id) throw new Error(`WMS has no configured work item type for "${desired}". Add a matching type in the backend first.`)
+        await createBackendWorkItem(backendToken, {
+          spaceId: projectId,
+          typeId: type.id,
+          title: trimmedTitle,
+          description: description.trim(),
+          priority: priority === 'high' ? 3 : priority === 'low' ? 1 : 2,
+          ...(dueDate ? { dueAt: new Date(dueDate).toISOString() } : {}),
+          ...(teamId ? { teamId } : {}),
+          ...(assigneeId ? { assigneeUserId: assigneeId } : {}),
+          estimateMinutes: draftToMinutes(estimate),
+          idempotencyKey: createRequestKey.current ?? (createRequestKey.current = crypto.randomUUID()),
+        })
+        createRequestKey.current = null
+        onClose()
+        return
+      }
       await addTeamTask({
         projectId,
         teamId,
@@ -242,6 +270,7 @@ export default function NewTaskModal({
             <label htmlFor="task-team" className="text-sm font-medium text-fg-muted">
               Team
             </label>
+            {/* Existing task creation permits any active organization team; it does not scope choices to project.teamIds. */}
             <TeamPicker
               id="task-team"
               value={teamId}

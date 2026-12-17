@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {  onSnapshot } from 'firebase/firestore'
 import { tenantDoc } from '../lib/firestore'
+import { getBackendProject, mapBackendProject } from '../lib/backendApi'
 import { useAuth } from '../contexts/AuthContext'
 import { useFeature } from '../contexts/AppConfigContext'
 import { effectiveKind } from '../lib/taskKind'
@@ -56,7 +57,7 @@ export default function ProjectBoard() {
   const techOn = useFeature('techTaskStatuses')
   const { users } = useAllUsers()
   const { teams: allTeams } = useAllTeams()
-  const { tasks, loading: tasksLoading, error: tasksError } = useAllProjectTasks(projectId)
+  const { tasks, loading: tasksLoading, error: tasksError, refresh: refreshTasks } = useAllProjectTasks(projectId)
   const {
     isAdmin,
     isSuperAdmin,
@@ -70,6 +71,17 @@ export default function ProjectBoard() {
   useEffect(() => {
     if (!projectId) return
     setLoading(true)
+    const token = localStorage.getItem('es_access_token')
+    if (token) {
+      let cancelled = false
+      getBackendProject(token, projectId).then((data) => {
+        if (cancelled) return
+        setProject(mapBackendProject(data))
+        setNotFound(false)
+      }).catch(() => { if (!cancelled) { setProject(null); setNotFound(true) } })
+        .finally(() => { if (!cancelled) setLoading(false) })
+      return () => { cancelled = true }
+    }
     return onSnapshot(
       tenantDoc('projects', projectId),
       (snap) => {
@@ -344,7 +356,7 @@ export default function ProjectBoard() {
       {newTaskTeam && (
         <NewTaskModal
           open={Boolean(newTaskTeam)}
-          onClose={() => setNewTaskTeamId(null)}
+          onClose={() => { setNewTaskTeamId(null); refreshTasks() }}
           projectId={project.id}
           teamId={newTaskTeam.id}
           projectTitle={project.title}

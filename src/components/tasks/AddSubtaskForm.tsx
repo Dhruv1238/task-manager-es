@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { FirebaseError } from 'firebase/app'
 import { Timestamp } from 'firebase/firestore'
 import Modal from '../ui/Modal'
@@ -11,11 +11,13 @@ import { addChildLabel, effectiveKind } from '../../lib/taskKind'
 import EstimateFields from './EstimateFields'
 import { EMPTY_ESTIMATE, draftError, draftToMinutes, type EstimateDraft } from '../../lib/estimateDraft'
 import type { Task, TaskPriority, Team, User } from '../../types/models'
+import { createBackendWorkItem, listBackendWorkItemTypes } from '../../lib/backendApi'
 
 interface Props {
   parent: Task
   users: Map<string, User>
   teams: Map<string, Team>
+  onCreated?: () => void
 }
 
 const PRIORITIES: { value: TaskPriority; label: string }[] = [
@@ -29,7 +31,8 @@ function friendlyError(err: unknown): string {
   return err instanceof Error ? err.message : 'Something went wrong.'
 }
 
-export default function AddSubtaskForm({ parent, users, teams }: Props) {
+export default function AddSubtaskForm({ parent, users, teams, onCreated }: Props) {
+  const createRequestKey = useRef<string | null>(null)
   const { user, profile } = useAuth()
   const crossTeamOn = useFeature('crossTeamSubtasks')
   const [open, setOpen] = useState(false)
@@ -52,6 +55,7 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
     : []
 
   function reset() {
+    createRequestKey.current = null
     setTitle('')
     setDescription('')
     setTeamId(parent.teamId)
@@ -101,6 +105,30 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
     setError(null)
     setSubmitting(true)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        const types = await listBackendWorkItemTypes(token)
+        const desired = addChildLabel(effectiveKind(parent)).toLowerCase()
+        const type = types.find((candidate) => String(candidate.key ?? candidate.name ?? '').toLowerCase() === desired)
+        if (!type?.id) throw new Error(`WMS has no configured work item type for "${desired}".`)
+        await createBackendWorkItem(token, {
+          spaceId: parent.projectId,
+          parentId: parent.id,
+          typeId: type.id,
+          title: trimmedTitle,
+          description: description.trim(),
+          priority: priority === 'high' ? 3 : priority === 'low' ? 1 : 2,
+          ...(dueDate ? { dueAt: new Date(dueDate).toISOString() } : {}),
+          teamId: team.id,
+          assigneeUserId: assignee.uid,
+          estimateMinutes: draftToMinutes(estimate),
+          idempotencyKey: createRequestKey.current ?? (createRequestKey.current = crypto.randomUUID()),
+        })
+        createRequestKey.current = null
+        onCreated?.()
+        close()
+        return
+      }
       await addSubtask({
         parentTaskId: parent.id,
         projectId: parent.projectId,
@@ -120,6 +148,7 @@ export default function AddSubtaskForm({ parent, users, teams }: Props) {
         createdBy: user.uid,
         actorName: profile?.displayName ?? user.email ?? 'User',
       })
+      onCreated?.()
       close()
     } catch (e) {
       setError(friendlyError(e))

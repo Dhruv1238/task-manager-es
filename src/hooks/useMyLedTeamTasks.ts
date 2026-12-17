@@ -7,6 +7,9 @@ import {
 } from 'firebase/firestore'
 import { tenantCol } from '../lib/firestore'
 import type { Task } from '../types/models'
+import { useAllTeams } from './useAllTeams'
+import { listBackendProjects, listBackendWorkItems, mapBackendWorkItems } from '../lib/backendApi'
+import type { BackendApiRecord } from '../lib/backendApi'
 
 // Team-level tasks (parentTaskId === null) for every team where this user is the lead.
 // Used on /me to surface team-owned work to the accountable person.
@@ -15,6 +18,7 @@ export function useMyLedTeamTasks(uid: string | undefined) {
   const [tasks, setTasks] = useState<Task[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const { teams } = useAllTeams()
 
   useEffect(() => {
     if (!uid) {
@@ -23,6 +27,37 @@ export function useMyLedTeamTasks(uid: string | undefined) {
       return
     }
     setLoading(true)
+    const token = localStorage.getItem('es_access_token')
+    if (token) {
+      let cancelled = false
+      const ledTeamIds = new Set(teams.filter((team) => team.leadId === uid).map((team) => team.id))
+      if (ledTeamIds.size === 0) { setTasks([]); setLoading(false); return }
+      ;(async () => {
+        const projects: Awaited<ReturnType<typeof listBackendProjects>>['projects'] = []
+        let page = await listBackendProjects(token, { limit: 200 })
+        projects.push(...page.projects)
+        while (page.nextCursor && !cancelled) {
+          page = await listBackendProjects(token, { cursor: page.nextCursor, limit: 200 })
+          projects.push(...page.projects)
+        }
+        const projectRows = await Promise.all(projects.map(async (project) => {
+          const projectId = project.id ?? project.spaceId
+          if (!projectId) return []
+          const rows: BackendApiRecord[] = []
+          let workPage = await listBackendWorkItems(token, { spaceId: projectId, limit: '200' })
+          rows.push(...workPage.items)
+          while (workPage.hasMore && workPage.nextCursor && !cancelled) {
+            workPage = await listBackendWorkItems(token, { spaceId: projectId, cursor: workPage.nextCursor, limit: '200' })
+            rows.push(...workPage.items)
+          }
+          return rows.filter((item) => typeof item.teamId === 'string' && ledTeamIds.has(item.teamId) && !item.parentId)
+        }))
+        const mapped = await mapBackendWorkItems(token, projectRows.flat())
+        if (!cancelled) { setTasks(mapped); setError(null) }
+      })().catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : 'Could not load team tasks.') })
+        .finally(() => { if (!cancelled) setLoading(false) })
+      return () => { cancelled = true }
+    }
     let taskUnsub: Unsubscribe | null = null
 
     const teamsUnsub = onSnapshot(
@@ -67,7 +102,7 @@ export function useMyLedTeamTasks(uid: string | undefined) {
       if (taskUnsub) taskUnsub()
       teamsUnsub()
     }
-  }, [uid])
+  }, [uid, teams])
 
   return { tasks, loading, error }
 }

@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { FirebaseError } from 'firebase/app'
 import Modal from '../ui/Modal'
 import UserPicker from '../ui/UserPicker'
 import { useAuth } from '../../contexts/AuthContext'
 import { addTeam } from '../../lib/firestore'
+import { createBackendGroup, setBackendGroupLead, setBackendGroupMember } from '../../lib/backendApi'
 
 interface Props {
   open: boolean
@@ -29,6 +30,7 @@ export default function NewTeamModal({ open, onClose, onCreated }: Props) {
   const [memberIds, setMemberIds] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const backendCreateRef = useRef<{ key: string; principalId?: string; teamId?: string } | null>(null)
 
   useEffect(() => {
     if (!open) {
@@ -38,6 +40,7 @@ export default function NewTeamModal({ open, onClose, onCreated }: Props) {
       setMemberIds([])
       setError(null)
       setSubmitting(false)
+      backendCreateRef.current = null
     }
   }, [open])
 
@@ -58,6 +61,25 @@ export default function NewTeamModal({ open, onClose, onCreated }: Props) {
     setSubmitting(true)
     try {
       const finalMembers = Array.from(new Set([leadId, ...memberIds]))
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        if (description.trim()) throw new Error('WMS does not support a team description. Clear the description to create this team.')
+        const operation = backendCreateRef.current ?? { key: crypto.randomUUID() }
+        backendCreateRef.current = operation
+        let teamId = operation.teamId
+        if (!teamId) {
+          const response = await createBackendGroup(token, trimmedName, `team-${operation.key}`, operation.key)
+          teamId = response.teamId
+          backendCreateRef.current = { ...operation, principalId: response.principalId, teamId }
+        }
+        if (!teamId) throw new Error('WMS did not return the new team ID.')
+        await setBackendGroupLead(token, teamId, leadId)
+        await Promise.all(finalMembers.map((id) => setBackendGroupMember(token, teamId, id, true)))
+        onClose()
+        if (onCreated) onCreated(teamId)
+        else navigate(`/teams/${teamId}`)
+        return
+      }
       const teamId = await addTeam({
         name: trimmedName,
         description: description.trim() || undefined,

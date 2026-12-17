@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {  onSnapshot, Timestamp } from 'firebase/firestore'
 import { useAuth } from '../contexts/AuthContext'
+import { getBackendProject, getBackendProjectFileDownload, listBackendProjectFiles, mapBackendProject, presignBackendProjectFile, registerBackendProjectFile, setBackendProjectLead } from '../lib/backendApi'
 import { useAllUsers } from '../hooks/useAllUsers'
 import { useAllTeams } from '../hooks/useAllTeams'
 import { useAllProjectTasks } from '../hooks/useAllProjectTasks'
@@ -23,6 +24,7 @@ import ProjectFieldsSection from '../components/project/ProjectFieldsSection'
 import SubtasksPanel from '../components/tasks/SubtasksPanel'
 import StageBanner from '../components/workflow/StageBanner'
 import NewTaskModal from '../components/admin/NewTaskModal'
+import UserPicker from '../components/ui/UserPicker'
 import ProjectStatusPill from '../components/workflow/ProjectStatusPill'
 import UpdateProjectStatusModal from '../components/workflow/UpdateProjectStatusModal'
 import ProgressRing from '../components/charts/ProgressRing'
@@ -179,6 +181,7 @@ function AttachmentsGroup({
   inputRef,
   onFileChange,
   emptyLabel,
+  onOpenAttachment,
 }: {
   title: string
   attachments: Attachment[]
@@ -187,6 +190,7 @@ function AttachmentsGroup({
   inputRef: React.RefObject<HTMLInputElement | null>
   onFileChange: (e: React.ChangeEvent<HTMLInputElement>) => void
   emptyLabel: string
+  onOpenAttachment?: (attachment: Attachment) => void
 }) {
   const fmtUploaded = (ts: Timestamp | undefined) =>
     ts?.toDate
@@ -245,7 +249,8 @@ function AttachmentsGroup({
           {attachments.map((a) => (
             <a
               key={a.id}
-              href={a.url}
+              href={onOpenAttachment ? undefined : a.url}
+              onClick={onOpenAttachment ? (e) => { e.preventDefault(); onOpenAttachment(a) } : undefined}
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center gap-3 rounded-xl border border-line bg-card p-3 transition hover:border-line-strong hover:bg-fill-2"
@@ -284,7 +289,8 @@ function AttachmentsGroup({
 export default function ProjectDetail() {
   const { projectId } = useParams<{ projectId: string }>()
   const [project, setProject] = useState<Project | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loadedProjectId, setLoadedProjectId] = useState<string | null>(null)
+  const loading = Boolean(projectId && loadedProjectId !== projectId)
   const [notFound, setNotFound] = useState(false)
   const [manageOpen, setManageOpen] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
@@ -328,9 +334,27 @@ export default function ProjectDetail() {
   // Which section is mid-upload, so only that group shows its spinner.
   const [uploadingSection, setUploadingSection] = useState<'general' | 'corrigendum' | null>(null)
   const [attachmentError, setAttachmentError] = useState<string | null>(null)
+  const [leadSaveError, setLeadSaveError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!projectId) return
+    const token = localStorage.getItem('es_access_token')
+    if (token) {
+      let cancelled = false
+      Promise.all([getBackendProject(token, projectId), listBackendProjectFiles(token, projectId)]).then(([p, files]) => {
+        if (cancelled) return
+        setProject({ ...mapBackendProject(p), attachments: files })
+        setNotFound(false)
+        setLoadedProjectId(projectId)
+      }).catch((e) => {
+        if (cancelled) return
+        setNotFound(true)
+        setProject(null)
+        setLoadedProjectId(projectId)
+        console.error('Could not load project from WMS', e)
+      })
+      return () => { cancelled = true }
+    }
     return onSnapshot(
       tenantDoc('projects', projectId),
       (snap) => {
@@ -341,9 +365,9 @@ export default function ProjectDetail() {
           setProject({ ...(snap.data() as Project), id: snap.id })
           setNotFound(false)
         }
-        setLoading(false)
+        setLoadedProjectId(projectId)
       },
-      () => setLoading(false),
+      () => setLoadedProjectId(projectId),
     )
   }, [projectId])
 
@@ -480,6 +504,21 @@ export default function ProjectDetail() {
     setAttachmentError(null)
     setUploadingSection(section ?? 'general')
     try {
+      const backendToken = localStorage.getItem('es_access_token')
+      if (backendToken) {
+        for (const f of picked) {
+          const signed = await presignBackendProjectFile(backendToken, project.id, f)
+          const uploadUrl = signed.uploadUrl ?? signed.url
+          const s3Key = signed.s3Key ?? signed.key
+          if (!uploadUrl || !s3Key) throw new Error('WMS did not return an upload URL and storage key.')
+          const response = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': f.type || 'application/octet-stream' }, body: f })
+          if (!response.ok) throw new Error(`File upload failed (${response.status}).`)
+          await registerBackendProjectFile(backendToken, project.id, { s3Key, fileName: f.name, contentType: f.type || 'application/octet-stream', sizeBytes: f.size })
+        }
+        const files = await listBackendProjectFiles(backendToken, project.id)
+        setProject((current) => current ? { ...current, attachments: files } : current)
+        return
+      }
       for (const f of picked) {
         const result = await uploadAsset(f)
         await addProjectAttachment({
@@ -505,6 +544,17 @@ export default function ProjectDetail() {
       setAttachmentError(err instanceof Error ? err.message : 'Upload failed')
     } finally {
       setUploadingSection(null)
+    }
+  }
+
+  async function openProjectAttachment(attachment: Attachment) {
+    const token = localStorage.getItem('es_access_token')
+    if (!token) return
+    try {
+      const url = await getBackendProjectFileDownload(token, project!.id, attachment.id)
+      window.open(url, '_blank', 'noopener,noreferrer')
+    } catch (e) {
+      setAttachmentError(e instanceof Error ? e.message : 'Could not open file.')
     }
   }
 
@@ -722,6 +772,7 @@ export default function ProjectDetail() {
               inputRef={attachmentInputRef}
               onFileChange={(e) => handleAttachmentFiles(e)}
               emptyLabel="No attachments yet."
+              onOpenAttachment={localStorage.getItem('es_access_token') ? openProjectAttachment : undefined}
             />
           )}
 
@@ -734,6 +785,7 @@ export default function ProjectDetail() {
               inputRef={corrigendumInputRef}
               onFileChange={(e) => handleAttachmentFiles(e, 'corrigendum')}
               emptyLabel={`No ${corrigendumSectionName} uploads yet.`}
+              onOpenAttachment={localStorage.getItem('es_access_token') ? openProjectAttachment : undefined}
             />
           )}
         </div>
@@ -761,9 +813,16 @@ export default function ProjectDetail() {
             {workflow && workflow.flowType !== 'basic' && (
               <div className="mt-3 flex items-center justify-between">
                 <span className="text-fg-subtle">{leadRoleName}</span>
-                <span className="text-fg-strong">{vh?.displayName ?? '— not allocated —'}</span>
+                {localStorage.getItem('es_access_token') && canManageTeams ? (
+                  <div className="w-56"><UserPicker mode="single" value={projectLeadId} onChange={(id) => {
+                    const token = localStorage.getItem('es_access_token')
+                    if (!token) return
+                    void setBackendProjectLead(token, project.id, id).then(() => setProject((current) => current ? { ...current, leadUid: id ?? '' } : current)).catch((e) => setLeadSaveError(e instanceof Error ? e.message : 'Could not assign project lead.'))
+                  }} placeholder={`Assign ${leadRoleName}`} /></div>
+                ) : <span className="text-fg-strong">{vh?.displayName ?? '— not allocated —'}</span>}
               </div>
             )}
+            {leadSaveError && <p role="alert" className="mt-2 text-xs text-tone-danger-fg">{leadSaveError}</p>}
             {/* Submission / presentation dates only apply to the
              * collaborative flow (tender pitches). Other flow types track
              * deadlines via project.deadline (rendered in the header). */}

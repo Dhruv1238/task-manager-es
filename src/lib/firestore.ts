@@ -36,7 +36,6 @@ import {
   statusChangeSnippet,
 } from './taskStatus'
 import { INVERSE_RELATION } from './taskLinks'
-import { generateProjectSearchKeywords } from './projectSearchKeywords.mjs'
 import { MAX_ESTIMATE_MINUTES, normalizeEstimate } from './duration'
 import type {
   DetailsUpdatedEvent,
@@ -888,7 +887,6 @@ export async function addProject(input: AddProjectInput): Promise<string> {
   batch.set(projectRef, {
     title: input.title,
     titleLower: input.title.trim().toLowerCase(),
-    searchKeywords: generateProjectSearchKeywords(input.title),
     description: input.description,
     createdBy: input.createdBy,
     status: 'in_progress',
@@ -1211,7 +1209,7 @@ export async function updateProjectDetails(input: UpdateProjectDetailsInput): Pr
   batch.update(ref, {
     title,
     ...(titleChanged
-      ? { titleLower: title.toLowerCase(), searchKeywords: generateProjectSearchKeywords(title) }
+      ? { titleLower: title.toLowerCase() }
       : {}),
     description: input.description,
     ...(input.deadline !== undefined ? { deadline: input.deadline ?? deleteField() } : {}),

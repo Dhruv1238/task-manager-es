@@ -14,7 +14,11 @@ import { getFunctions, httpsCallable } from 'firebase/functions'
 import { useAuth } from '../contexts/AuthContext'
 import { useOrgStructure } from '../contexts/AppConfigContext'
 import { usePermissions } from '../hooks/usePermissions'
+import { useAllUsers } from '../hooks/useAllUsers'
 import { setUserRoles, setUserStatus, tenantCol } from '../lib/firestore'
+import { hasBackendCapability } from '../lib/backendPermissions'
+import { listBackendCompanyRoleHolders, listBackendCompanyRoles, setBackendCompanyRoleHolder } from '../lib/backendApi'
+import type { BackendCompanyRole } from '../lib/backendApi'
 import { usePaginatedQuery } from '../hooks/usePaginatedQuery'
 import type { User } from '../types/models'
 import type { RoleDef } from '../types/v2'
@@ -106,6 +110,7 @@ function RoleAssignModal({
   user,
   roles,
   saving,
+  error,
   onClose,
   onSave,
 }: {
@@ -113,6 +118,7 @@ function RoleAssignModal({
   user: User | null
   roles: RoleDef[]
   saving: boolean
+  error: string | null
   onClose: () => void
   onSave: (uid: string, roleIds: string[]) => void
 }) {
@@ -129,6 +135,7 @@ function RoleAssignModal({
       description="Assign the roles this person holds. Their access tier is derived from these roles."
       closeOnBackdrop={!saving}
     >
+      {error && <p className="mb-3 rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-3 py-2 text-sm text-tone-danger-fg">{error}</p>}
       <div className="space-y-1">
         {roles.length === 0 ? (
           <p className="text-sm text-fg-subtle">
@@ -179,9 +186,15 @@ function RoleAssignModal({
 }
 
 export default function AdminMembers() {
-  const { user: firebaseUser, profile } = useAuth()
+  const { user: firebaseUser, profile, backendAccess } = useAuth()
+  // Keep this page in REST mode for its lifetime even if an expired session
+  // clears the token; a failed REST request must never switch to Firestore.
+  const [backendMode] = useState(() => Boolean(localStorage.getItem('es_access_token')))
+  const perms = usePermissions()
   const org = useOrgStructure()
-  const hierarchyRoles = useMemo(() => org.roleHierarchy ?? [], [org.roleHierarchy])
+  const { users: backendProfiles, loading: backendLoading, searchUsers, clearUsers, searchError: backendSearchError } = useAllUsers()
+  const [backendRoles, setBackendRoles] = useState<BackendCompanyRole[]>([])
+  const [backendRoleIdsByUser, setBackendRoleIdsByUser] = useState<Record<string, string[]>>({})
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [revealed, setRevealed] = useState<Set<string>>(new Set())
@@ -191,16 +204,17 @@ export default function AdminMembers() {
   const [profileSaving, setProfileSaving] = useState(false)
   const [profileError, setProfileError] = useState<string | null>(null)
   const [savingRoles, setSavingRoles] = useState(false)
-  const canEditRoles = profile?.globalRole === 'super_admin'
+  const [roleError, setRoleError] = useState<string | null>(null)
+  const canAssignRoles = backendMode && hasBackendCapability(backendAccess, 'role_assign')
+  const canEditRoles = backendMode ? canAssignRoles : perms.isSuperAdmin
   // Deactivation is gated on the members:update permission (super-admins always
   // qualify via the coarse flag). The confirm modal + per-row guardrails below
   // enforce no-self-deactivate and the last-super-admin rule.
-  const perms = usePermissions()
-  const canEditProfiles = perms.isSuperAdmin
-  const canManageMembers = perms.isSuperAdmin || perms.can('members', 'update')
+  const canEditProfiles = !backendMode && perms.isSuperAdmin
+  const canManageMembers = !backendMode && (perms.isSuperAdmin || perms.can('members', 'update'))
   // Temp-password visibility is its own sensitive grant (credentials module in
   // the access matrix) — members:view alone must not expose credentials.
-  const canViewCredentials = perms.isSuperAdmin || perms.can('credentials', 'view')
+  const canViewCredentials = !backendMode && (perms.isSuperAdmin || perms.can('credentials', 'view'))
   const [statusTarget, setStatusTarget] = useState<User | null>(null)
   const [statusSaving, setStatusSaving] = useState(false)
   const [statusError, setStatusError] = useState<string | null>(null)
@@ -209,6 +223,41 @@ export default function AdminMembers() {
     const t = setTimeout(() => setDebouncedSearch(search.trim().toLowerCase()), 600)
     return () => clearTimeout(t)
   }, [search])
+
+  useEffect(() => {
+    if (!backendMode) return
+    if (!debouncedSearch) {
+      clearUsers()
+      return
+    }
+    void searchUsers(debouncedSearch)
+  }, [backendMode, debouncedSearch, clearUsers, searchUsers])
+
+  useEffect(() => {
+    const token = localStorage.getItem('es_access_token')
+    if (!backendMode || !token || !canAssignRoles) return
+    let cancelled = false
+    void listBackendCompanyRoles(token).then(async (roles) => {
+      const holderRows = await Promise.all(roles.map(async (role) => [
+        role,
+        await listBackendCompanyRoleHolders(token, role.id),
+      ] as const))
+      if (cancelled) return
+      setBackendRoles(roles)
+      const byUser: Record<string, string[]> = {}
+      for (const [role, holders] of holderRows) {
+        for (const holder of holders) {
+          const userId = holder.userId
+          if (!userId) continue
+          byUser[userId] = [...(byUser[userId] ?? []), String(role.key ?? role.id)]
+        }
+      }
+      setBackendRoleIdsByUser(byUser)
+    }).catch((error) => {
+      if (!cancelled) setRoleError(error instanceof Error ? error.message : 'Could not load WMS role assignments.')
+    })
+    return () => { cancelled = true }
+  }, [backendMode, canAssignRoles])
 
   const buildQuery = useCallback(
     (cursor: QueryDocumentSnapshot<DocumentData> | null) => {
@@ -223,13 +272,23 @@ export default function AdminMembers() {
       }
       if (cursor) constraints.push(startAfter(cursor))
       constraints.push(limit(PAGE_SIZE))
-      return query(usersRef, ...constraints)
+      return backendMode ? null : query(usersRef, ...constraints)
     },
-    [debouncedSearch],
+    [backendMode, debouncedSearch],
   )
 
-  const { items: users, setItems: setUsers, loading, loadingMore, hasMore, loadMore, error } =
-    usePaginatedQuery<User>(buildQuery, PAGE_SIZE, [debouncedSearch], (snap) => snap.data() as User)
+  const { items: firestoreUsers, setItems: setUsers, loading: firestoreLoading, loadingMore, hasMore: firestoreHasMore, loadMore, error: firestoreError } =
+    usePaginatedQuery<User>(buildQuery, PAGE_SIZE, [backendMode, debouncedSearch], (snap) => snap.data() as User)
+
+  const hierarchyRoles = useMemo(() => backendMode
+    ? backendRoles.map((role, index) => ({ id: String(role.key ?? role.id), label: role.name, description: role.description ?? '', level: index + 1, order: index, moduleGrants: {} })) as RoleDef[]
+    : org.roleHierarchy ?? [], [backendMode, backendRoles, org.roleHierarchy])
+  const users = backendMode
+    ? backendProfiles.map((member) => ({ ...member, roleIds: backendRoleIdsByUser[member.uid] ?? [] })) as User[]
+    : firestoreUsers
+  const loading = backendMode ? backendLoading : firestoreLoading
+  const error = backendMode ? (backendSearchError ? new Error(backendSearchError) : null) : firestoreError
+  const hasMore = backendMode ? false : firestoreHasMore
 
   function toggleReveal(uid: string) {
     setRevealed((prev) => {
@@ -249,7 +308,39 @@ export default function AdminMembers() {
 
   async function saveRoles(uid: string, nextRoleIds: string[]) {
     const target = users.find((u) => u.uid === uid)
-    if (!firebaseUser || !target) return
+    if (!target) return
+    const token = localStorage.getItem('es_access_token')
+    if (backendMode) {
+      if (!token) { setRoleError('Your backend session has expired. Sign in again before changing roles.'); return }
+      if (!canAssignRoles) return
+      setRoleError(null)
+      setSavingRoles(true)
+      try {
+        const allowedIds = new Set(backendRoles.map((role) => String(role.key ?? role.id)))
+        if (nextRoleIds.some((roleId) => !allowedIds.has(roleId))) throw new Error('A selected role is no longer available in WMS. Reload the page and try again.')
+        const currentIds = backendRoleIdsByUser[uid] ?? []
+        await Promise.all([
+          ...nextRoleIds.filter((roleId) => !currentIds.includes(roleId)).map((roleId) => {
+            const role = backendRoles.find((item) => String(item.key ?? item.id) === roleId)
+            if (!role?.id) throw new Error('WMS did not return the saved role identifier.')
+            return setBackendCompanyRoleHolder(token, role.id, uid, true)
+          }),
+          ...currentIds.filter((roleId) => !nextRoleIds.includes(roleId)).map((roleId) => {
+            const role = backendRoles.find((item) => String(item.key ?? item.id) === roleId)
+            if (!role?.id) throw new Error('WMS did not return the saved role identifier.')
+            return setBackendCompanyRoleHolder(token, role.id, uid, false)
+          }),
+        ])
+        setBackendRoleIdsByUser((previous) => ({ ...previous, [uid]: nextRoleIds }))
+        setEditing(null)
+      } catch (saveError) {
+        setRoleError(saveError instanceof Error ? saveError.message : 'Could not update this member’s WMS roles.')
+      } finally {
+        setSavingRoles(false)
+      }
+      return
+    }
+    if (!firebaseUser) return
     const fromRoleIds = target.roleIds ?? []
     setSavingRoles(true)
     try {
@@ -352,15 +443,24 @@ export default function AdminMembers() {
             )}
           </p>
         </div>
-        <AdminActionBar />
+        <AdminActionBar memberCreationBlocked={backendMode} />
       </div>
+
+      {backendMode && (
+        <p className="mb-4 rounded-lg border border-line bg-fill-1 px-4 py-3 text-sm text-fg-subtle">
+          Search by name or email to find UPS profiles. The connected APIs do not support member provisioning, profile editing, account deactivation, or temporary-password access.
+        </p>
+      )}
+      {backendMode && roleError && (
+        <p className="mb-4 rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-4 py-3 text-sm text-tone-danger-fg">Could not load WMS role assignments. {roleError}</p>
+      )}
 
       <div className="mb-4 flex items-center gap-3">
         <SearchInput
           value={search}
           onChange={setSearch}
           placeholder="Search members"
-          infoText="Matches member names that start with what you type. Search is case-insensitive."
+          infoText={backendMode ? 'Searches UPS profiles by name or email.' : 'Matches member names that start with what you type. Search is case-insensitive.'}
           className="flex-1 max-w-sm"
         />
       </div>
@@ -396,7 +496,9 @@ export default function AdminMembers() {
                   <td colSpan={6} className="px-6 py-12 text-center text-fg-subtle">
                     {debouncedSearch
                       ? 'No members match your search.'
-                      : 'No members yet. Click "+ New Member" to provision one.'}
+                      : backendMode
+                        ? 'Enter a name or email to search available profiles.'
+                        : 'No members yet. Click "+ New Member" to provision one.'}
                   </td>
                 </tr>
               ) : (
@@ -436,7 +538,9 @@ export default function AdminMembers() {
                       </td>
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-2">
-                          <RoleChips user={u} roles={hierarchyRoles} />
+                          {backendMode && !canAssignRoles
+                            ? <span className="text-fg-faint" title="WMS role assignments require the role_assign capability">Unavailable</span>
+                            : <RoleChips user={u} roles={hierarchyRoles} />}
                           {canEditRoles && !isSelf && (
                             <button
                               type="button"
@@ -448,9 +552,11 @@ export default function AdminMembers() {
                           )}
                         </div>
                       </td>
-                      <td className="px-6 py-4 text-fg-muted">{u.teamIds?.length ?? 0}</td>
+                      <td className="px-6 py-4 text-fg-muted" title={backendMode ? 'Team memberships are not included in the UPS profile search response.' : undefined}>{backendMode ? '—' : (u.teamIds?.length ?? 0)}</td>
                       <td className="px-6 py-4">
-                        {!canViewCredentials ? (
+                        {backendMode ? (
+                          <span className="text-fg-faint" title="Temporary credentials are not provided by the connected APIs">Unavailable</span>
+                        ) : !canViewCredentials ? (
                           <span
                             className="text-fg-faint"
                             title="Requires the Credentials permission"
@@ -498,7 +604,7 @@ export default function AdminMembers() {
                               {isCopied ? 'Copied' : 'Copy'}
                             </button>
                           )}
-                          {canManageThis && (
+                          {canManageThis ? (
                             <button
                               type="button"
                               onClick={() => {
@@ -513,12 +619,16 @@ export default function AdminMembers() {
                             >
                               {isDeactivated ? 'Reactivate' : 'Deactivate'}
                             </button>
-                          )}
-                          {canEditProfiles && !isSelf && (
+                          ) : backendMode ? (
+                            <button type="button" disabled title="Account status changes are not available through the connected backend." className="inline-flex min-w-24 cursor-not-allowed items-center justify-center whitespace-nowrap rounded-md border border-line px-2.5 py-1.5 text-xs font-medium text-fg-faint opacity-50">Deactivate</button>
+                          ) : null}
+                          {canEditProfiles && !isSelf ? (
                             <button type="button" onClick={() => { setProfileError(null); setProfileTarget(u) }} className="inline-flex min-w-20 items-center justify-center whitespace-nowrap rounded-md border border-line bg-fill-2 px-2.5 py-1.5 text-xs font-medium text-fg-muted transition hover:bg-fill-4">
                               Edit profile
                             </button>
-                          )}
+                          ) : backendMode && !isSelf ? (
+                            <button type="button" disabled title="Profile editing is not available through the connected backend." className="inline-flex min-w-20 cursor-not-allowed items-center justify-center whitespace-nowrap rounded-md border border-line px-2.5 py-1.5 text-xs font-medium text-fg-faint opacity-50">Edit profile</button>
+                          ) : null}
                         </div>
                       </td>
                     </tr>
@@ -555,6 +665,7 @@ export default function AdminMembers() {
         user={editing}
         roles={hierarchyRoles}
         saving={savingRoles}
+        error={roleError}
         onClose={() => setEditing(null)}
         onSave={saveRoles}
       />

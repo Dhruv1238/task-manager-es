@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { useAllProjects } from './useAllProjects'
+import { usePermissions } from './usePermissions'
 import type { Project, User } from '../types/models'
 
 // Projects a given user is allowed to view — defaults to the signed-in profile:
@@ -24,12 +25,14 @@ export function useAccessibleProjects(
   profileOverride?: User | null,
 ): { projects: Project[]; loading: boolean } {
   const { profile: authProfile } = useAuth()
+  const { isAdmin } = usePermissions()
   const profile = profileOverride === undefined ? authProfile : profileOverride
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
   const { projects, loading } = useAllProjects()
 
   const scoped = useMemo(() => {
     if (!profile) return [] as Project[]
-    if (profile.globalRole === 'admin' || profile.globalRole === 'super_admin') {
+    if (backendMode ? isAdmin : profile.globalRole === 'admin' || profile.globalRole === 'super_admin') {
       return projects
     }
     return projects.filter(
@@ -39,7 +42,7 @@ export function useAccessibleProjects(
         // Legacy safety: pre-2d docs that may lack accessKeys entirely.
         p.ownerId === profile.uid,
     )
-  }, [projects, profile])
+  }, [projects, profile, isAdmin, backendMode])
 
   return { projects: scoped, loading }
 }

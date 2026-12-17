@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react'
-import {  onSnapshot, orderBy, query } from 'firebase/firestore'
+import { useCallback, useEffect, useState } from 'react'
+import { Timestamp, onSnapshot, orderBy, query } from 'firebase/firestore'
 import { tenantCol } from '../lib/firestore'
 import type { Comment } from '../types/models'
+import { listBackendWorkItemComments } from '../lib/backendApi'
 
 export function useComments(taskId: string | undefined) {
   const [comments, setComments] = useState<Comment[]>([])
   const [loading, setLoading] = useState(true)
+  const [refreshKey, setRefreshKey] = useState(0)
+  const refresh = useCallback(() => setRefreshKey((key) => key + 1), [])
 
   useEffect(() => {
     if (!taskId) {
@@ -14,6 +17,28 @@ export function useComments(taskId: string | undefined) {
       return
     }
     setLoading(true)
+    const token = localStorage.getItem('es_access_token')
+    if (token) {
+      let cancelled = false
+      listBackendWorkItemComments(token, taskId).then((rows) => {
+        if (cancelled) return
+        setComments(rows.flatMap((row) => {
+          const id = row.id ?? row.commentId
+          const date = row.createdAt ?? row.createdDate
+          if (!id || (typeof date !== 'string' && typeof date !== 'number')) return []
+          return [{
+            id,
+            taskId,
+            authorId: row.authorUserId ?? row.authorId ?? '',
+            authorName: row.authorName ?? row.author?.displayName ?? '',
+            content: row.body ?? (typeof row.content === 'string' ? row.content : ''),
+            attachments: [],
+            createdAt: Timestamp.fromDate(new Date(date)),
+          }]
+        }))
+      }).finally(() => { if (!cancelled) setLoading(false) })
+      return () => { cancelled = true }
+    }
     const q = query(
       tenantCol('tasks', taskId, 'comments'),
       orderBy('createdAt', 'asc'),
@@ -26,7 +51,7 @@ export function useComments(taskId: string | undefined) {
       },
       () => setLoading(false),
     )
-  }, [taskId])
+  }, [taskId, refreshKey])
 
-  return { comments, loading }
+  return { comments, loading, refresh }
 }

@@ -4,6 +4,8 @@ import { tenantDoc } from '../lib/firestore'
 import { isReviewStatus, isTerminal } from '../lib/taskStatus'
 import { useAuth } from '../contexts/AuthContext'
 import type { Task, Team } from '../types/models'
+import { getEffectiveAccess } from '../lib/backendApi'
+import { hasBackendCapability } from '../lib/backendPermissions'
 
 export interface TaskPermissions {
   isAssignee: boolean
@@ -22,6 +24,10 @@ export interface TaskPermissions {
 export function useTaskPermissions(task: Task | null | undefined): TaskPermissions {
   const { profile } = useAuth()
   const [team, setTeam] = useState<Team | null>(null)
+  const [itemAccessState, setItemAccessState] = useState<{ taskId: string; access: Record<string, unknown> | null } | null>(null)
+  const accessToken = localStorage.getItem('es_access_token')
+  const itemAccess = itemAccessState && itemAccessState.taskId === task?.id ? itemAccessState.access : null
+  const accessLoading = Boolean(accessToken && task?.id && itemAccessState?.taskId !== task.id)
   const [loading, setLoading] = useState<boolean>(Boolean(task?.teamId))
 
   useEffect(() => {
@@ -37,14 +43,28 @@ export function useTaskPermissions(task: Task | null | undefined): TaskPermissio
     })
   }, [task?.teamId])
 
+  useEffect(() => {
+    const token = accessToken
+    if (!token || !task?.id) return
+    let cancelled = false
+    void getEffectiveAccess(token, task.id).then((access) => {
+      if (!cancelled) setItemAccessState({ taskId: task.id, access })
+    }).catch(() => {
+      if (!cancelled) setItemAccessState({ taskId: task.id, access: null })
+    })
+    return () => { cancelled = true }
+  }, [task?.id, accessToken])
+
   return useMemo<TaskPermissions>(() => {
     const uid = profile?.uid ?? null
     const isAssignee = Boolean(uid && task && task.assigneeId === uid)
     const isReviewer = Boolean(uid && task && task.reviewerId === uid)
     const isTeamLead = Boolean(uid && team && team.leadId === uid)
 
+    const backendMode = Boolean(localStorage.getItem('es_access_token'))
     const canSubmitForReview = Boolean(
       task &&
+        (!backendMode || hasBackendCapability(itemAccess, 'item_transition')) &&
         !isTerminal(task.status) &&
         !isReviewStatus(task.status) &&
         // ready_for_prod is post-review — nothing left to submit.
@@ -52,7 +72,7 @@ export function useTaskPermissions(task: Task | null | undefined): TaskPermissio
         (isAssignee || isTeamLead),
     )
     const canDecideReview = Boolean(
-      task && isReviewStatus(task.status) && (isReviewer || isTeamLead),
+      task && (!backendMode || hasBackendCapability(itemAccess, 'item_transition')) && isReviewStatus(task.status) && (isReviewer || isTeamLead),
     )
 
     return {
@@ -61,7 +81,7 @@ export function useTaskPermissions(task: Task | null | undefined): TaskPermissio
       isTeamLead,
       canSubmitForReview,
       canDecideReview,
-      loading,
+      loading: loading || accessLoading,
     }
-  }, [profile, task, team, loading])
+  }, [profile, task, team, loading, itemAccess, accessLoading])
 }

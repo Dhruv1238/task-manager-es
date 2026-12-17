@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Timestamp } from 'firebase/firestore'
 import type { Project, User } from '../../types/models'
@@ -20,6 +20,8 @@ import { stageTone } from './stageStyle'
 import { acquireScrollLock } from '../../lib/scrollLock'
 import { STATUS_DISPLAY } from '../../lib/projectStatus'
 import FieldValue from '../fields/FieldValue'
+import { getBackendProjectHistory } from '../../lib/backendApi'
+import type { BackendProjectHistoryEvent } from '../../lib/backendApi'
 
 interface Props {
   open: boolean
@@ -224,6 +226,15 @@ function isLoopBackStageEvent(e: StageEvent): boolean {
 }
 
 export default function ProjectHistorySidePanel({ open, onClose, project }: Props) {
+  const [backendEvents, setBackendEvents] = useState<BackendProjectHistoryEvent[] | null>(null)
+  const [backendError, setBackendError] = useState<string | null>(null)
+  const backendToken = localStorage.getItem('es_access_token')
+  useEffect(() => {
+    if (!open || !backendToken) return
+    let cancelled = false
+    getBackendProjectHistory(backendToken, project.id).then((rows) => { if (!cancelled) { setBackendEvents(rows); setBackendError(null) } }).catch((e) => { if (!cancelled) setBackendError(e instanceof Error ? e.message : 'Could not load project history.') })
+    return () => { cancelled = true }
+  }, [open, backendToken, project.id])
   const { users } = useAllUsers()
   const workflow = useProjectWorkflow(project)
   const { workflowsById, ensureWorkflow } = useAppConfigContext()
@@ -322,7 +333,13 @@ export default function ProjectHistorySidePanel({ open, onClose, project }: Prop
         </div>
 
         <div className="scrollbar-themed min-h-0 flex-1 overflow-y-auto px-5 py-5">
-          {ordered.length === 0 ? (
+          {backendError && <p role="alert" className="mb-3 text-sm text-tone-danger-fg">{backendError}</p>}
+          {backendEvents ? (backendEvents.length === 0 ? <p className="text-sm text-fg-subtle">No history yet.</p> : <ul className="space-y-3">{backendEvents.map((event, index) => {
+            const actor = event.actorUserId ? userById.get(event.actorUserId) : null
+            const label: Record<string, string> = { 'project.started': 'Project workflow started', 'project.lead_set': 'Project lead updated', 'project.teams_set': 'Project teams updated', 'project.role_set': 'Project role updated', 'project.field_set': 'Project field updated' }
+            const kind = event.kind ?? 'project.updated'
+            return <li key={event.id ?? `${event.occurredAt ?? 'event'}-${index}`} className="rounded-xl border border-line bg-card p-4"><div className="flex items-start justify-between gap-3"><span className="text-sm font-medium text-fg-strong">{label[kind] ?? kind}</span><span className="shrink-0 text-[11px] text-fg-subtle">{event.occurredAt ? new Date(event.occurredAt).toLocaleString() : ''}</span></div><div className="mt-1 text-xs text-fg-subtle">{actor?.displayName ?? actor?.email ?? actor?.uid ?? 'System'}</div>{event.detail !== undefined && <pre className="mt-2 whitespace-pre-wrap break-words text-xs text-fg-muted">{JSON.stringify(event.detail, null, 2) ?? ''}</pre>}</li>
+          })}</ul>) : ordered.length === 0 ? (
             <p className="text-sm text-fg-subtle">No history yet.</p>
           ) : (
             <ul className="space-y-3">

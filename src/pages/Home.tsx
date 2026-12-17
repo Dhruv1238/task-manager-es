@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
+import { usePermissions } from '../hooks/usePermissions'
 import {
   useBootLoaded,
   useOrgStructure,
@@ -113,6 +114,7 @@ function BoardViewCard() {
 
 export default function Home() {
   const { profile, effectiveProfile } = useAuth()
+  const { isSuperAdmin, isAdmin } = usePermissions()
   // In sandbox builds, `effectiveProfile` reflects the persona the visitor is
   // acting as (or themselves when no persona is active). Welcome copy + the
   // header context should mirror that so persona switching is visible across
@@ -126,7 +128,6 @@ export default function Home() {
   // routed to the unified onboarding flow (org wizard → workflow wizard).
   // The dev-config allowlist no longer gates the redirect — only super_admins
   // are routed because they're the only role that can complete the wizard.
-  const isSuperAdmin = profile?.globalRole === 'super_admin'
   const noActiveWorkflows = (workflowRegistry?.activeWorkflowIds ?? []).length === 0
 
   // Wait for the first Firestore fetch round to settle before deciding to
@@ -158,8 +159,10 @@ export default function Home() {
   if (isSuperAdmin && noActiveWorkflows) {
     return <Navigate to="/admin/workflows/new?onboarding=1" replace />
   }
-  const isAdmin = display?.globalRole === 'admin' || display?.globalRole === 'super_admin'
-  const firstName = display?.displayName?.split(/\s+/)[0] ?? ''
+  const profileName = display?.displayName?.trim() ?? ''
+  const firstName = profileName && profileName.toLowerCase() !== (display?.email ?? '').trim().toLowerCase()
+    ? profileName.split(/\s+/)[0]
+    : ''
 
   return (
     <main className="mx-auto w-full max-w-5xl px-4 py-16 sm:px-6 lg:px-8" data-tour-id="home-dashboard">

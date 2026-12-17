@@ -22,7 +22,7 @@ type PopoverPos =
 
 // Search-based team picker that matches UserPicker's UX. Single-select only.
 export default function TeamPicker({ value, onChange, placeholder, includeIds, id }: Props) {
-  const { teams } = useAllTeams()
+  const { teams, loading, error } = useAllTeams()
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [pos, setPos] = useState<PopoverPos | null>(null)
@@ -200,7 +200,15 @@ export default function TeamPicker({ value, onChange, placeholder, includeIds, i
               />
             </div>
             <div className="max-h-64 overflow-y-auto">
-              {filtered.length === 0 ? (
+              {error ? (
+                <div role="alert" className="px-3 py-4 text-center text-sm text-tone-danger-fg">
+                  Could not load teams: {error}
+                </div>
+              ) : loading && filtered.length === 0 ? (
+                <div role="status" className="px-3 py-4 text-center text-sm text-fg-subtle">
+                  Loading teams…
+                </div>
+              ) : filtered.length === 0 ? (
                 <div className="px-3 py-4 text-center text-sm text-fg-subtle">
                   No teams match.
                 </div>

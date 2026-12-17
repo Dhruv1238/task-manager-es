@@ -12,12 +12,6 @@
       "predeploy": ["npm --prefix functions run build"],
       "_comment": "Do NOT add 'lib' here. package.json's main is lib/index.js, predeploy compiles into it, and this array replaces Firebase CLI defaults. 'src' is excluded because tsc emits to lib.",
       "ignore": ["node_modules", ".git", "src", "*.local", "tsconfig.json"]
-    },
-    {
-      "source": "functions-search",
-      "codebase": "search",
-      "predeploy": ["npm --prefix functions-search run build"],
-      "ignore": ["node_modules", ".git", "src", "*.local", "tsconfig.json"]
     }
   ],
   "emulators": {

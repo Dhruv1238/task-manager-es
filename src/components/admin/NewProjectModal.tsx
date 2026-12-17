@@ -17,6 +17,7 @@ import {
 } from '../../contexts/AppConfigContext'
 import { useAllUsers } from '../../hooks/useAllUsers'
 import { addProject } from '../../lib/firestore'
+import { createBackendSpace, presignBackendProjectFile, registerBackendProjectFile, startBackendProjectWorkflow } from '../../lib/backendApi'
 import { findEntryLeadGate, planCreationAllocation } from '../../lib/creationAllocation'
 import { resolveExactRoleHolders } from '../../lib/permissions/effectivePermissions'
 import { uploadAsset } from '../../lib/uploadAsset'
@@ -77,11 +78,17 @@ export default function NewProjectModal({ open, onClose }: Props) {
   const [error, setError] = useState<string | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const creationRequestKey = useRef<string | null>(null)
+  const createdSpaceId = useRef<string | null>(null)
+  const workflowStarted = useRef(false)
 
   useEffect(() => {
     if (open) {
       setWorkflowId((prev) => prev ?? defaultWorkflow?.id ?? activeWorkflows[0]?.id ?? null)
     } else {
+      creationRequestKey.current = null
+      createdSpaceId.current = null
+      workflowStarted.current = false
       setWorkflowId(null)
       setTitle('')
       setDescription('')
@@ -224,6 +231,61 @@ export default function NewProjectModal({ open, onClose }: Props) {
     setError(null)
     setSubmitting(true)
     try {
+      const normalizedRoles: Record<string, string | string[]> = {}
+      for (const [k, v] of Object.entries(roleAssignments)) {
+        if (v === null) continue
+        if (Array.isArray(v)) { if (v.length) normalizedRoles[k] = v }
+        else normalizedRoles[k] = v
+      }
+      const normalizedFields: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(fieldValues)) {
+        const empty = v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0)
+        if (!empty) normalizedFields[k] = v
+      }
+      const backendToken = localStorage.getItem('es_access_token')
+      if (backendToken) {
+        // WMS owns space identity and derives key/keyPrefix from the title when omitted.
+        // The selected workflow id is sent in WMS's documented projectWorkflowId field.
+        setUploadStatus('Creating project…')
+        const creationKey: string = creationRequestKey.current ?? (creationRequestKey.current = crypto.randomUUID())
+        if (!createdSpaceId.current) {
+          const space = await createBackendSpace(backendToken, {
+            name: trimmedTitle,
+            kind: 'PROJECT',
+            description: description.trim(),
+            ...(submissionDate ? { startsAt: new Date(submissionTime ? `${submissionDate}T${submissionTime}` : submissionDate).toISOString() } : {}),
+            ...(presentationDate || deadline ? { endsAt: new Date(presentationDate || deadline).toISOString() } : {}),
+          }, creationKey)
+          createdSpaceId.current = space.id ?? space.spaceId ?? null
+        }
+        const projectId = createdSpaceId.current
+        if (!projectId) throw new Error('WMS created the project without returning its space id.')
+        if (!workflowStarted.current) {
+          const backendRoles = Object.fromEntries(Object.entries(normalizedRoles).map(([roleId, value]) => [roleId, Array.isArray(value) ? value : [value]]))
+          await startBackendProjectWorkflow(backendToken, projectId, {
+            projectWorkflowId: pickedWorkflow.id,
+            ...(leadUid ? { leadUserId: leadUid } : {}),
+            ...(Object.keys(backendRoles).length ? { roles: backendRoles } : {}),
+            ...(Object.keys(normalizedFields).length ? { fields: normalizedFields } : {}),
+          })
+          workflowStarted.current = true
+        }
+        for (const file of files) {
+          const presigned = await presignBackendProjectFile(backendToken, projectId, file)
+          const uploadUrl = presigned.uploadUrl ?? presigned.url
+          const s3Key = presigned.s3Key ?? presigned.key
+          if (!uploadUrl || !s3Key) throw new Error('WMS did not return an upload URL and storage key.')
+          const upload = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file })
+          if (!upload.ok) throw new Error(`File upload failed (${upload.status}).`)
+          await registerBackendProjectFile(backendToken, projectId, { s3Key, fileName: file.name, contentType: file.type || 'application/octet-stream', sizeBytes: file.size })
+        }
+        onClose()
+        creationRequestKey.current = null
+        createdSpaceId.current = null
+        workflowStarted.current = false
+        navigate(`/projects/${projectId}`)
+        return
+      }
       let attachments: Attachment[] | undefined
       if (files.length > 0) {
         setUploadStatus(`Uploading ${files.length} file${files.length === 1 ? '' : 's'}…`)
@@ -246,23 +308,6 @@ export default function NewProjectModal({ open, onClose }: Props) {
           uploadedAt: Timestamp.now(),
         }))
         setUploadStatus('Saving project…')
-      }
-
-      // Phase 2d: normalise role assignments (strip empty/null) + field values.
-      const normalizedRoles: Record<string, string | string[]> = {}
-      for (const [k, v] of Object.entries(roleAssignments)) {
-        if (v === null) continue
-        if (Array.isArray(v)) {
-          if (v.length) normalizedRoles[k] = v
-        } else {
-          normalizedRoles[k] = v
-        }
-      }
-      const normalizedFields: Record<string, unknown> = {}
-      for (const [k, v] of Object.entries(fieldValues)) {
-        const empty =
-          v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0)
-        if (!empty) normalizedFields[k] = v
       }
 
       // Auto-allocation: every entry-stage assignment gate this form already
@@ -316,7 +361,9 @@ export default function NewProjectModal({ open, onClose }: Props) {
       onClose()
       navigate(`/projects/${projectId}`)
     } catch (e) {
-      setError(friendlyError(e))
+      setError(createdSpaceId.current
+        ? `Project ${createdSpaceId.current} was created, but workflow setup or a later step failed: ${friendlyError(e)} Retry to continue; the same project will be reused.`
+        : friendlyError(e))
     } finally {
       setSubmitting(false)
       setUploadStatus(null)

@@ -101,7 +101,10 @@ export interface User {
 }
 
 export interface Team {
+  /** Application team ID; maps to WMS principal.externalSubject in REST mode. */
   id: string
+  /** Internal WMS principal ID, used only on `/principals/{id}` PATCH routes. */
+  backendPrincipalId?: string
   name: string
   description?: string
   // Missing means active for teams created before status tracking was added.
@@ -155,7 +158,6 @@ export interface Project {
   // ProjectPicker). Written at creation and recomputed by updateProjectDetails
   // on rename — must stay in sync with `title` or search/sort silently drops it.
   titleLower?: string
-  searchKeywords?: string[]
   deadline?: Timestamp
   teamIds: string[]
   // Denormalized visibility array (Phase 2d redefinition): role-holder uids ∪

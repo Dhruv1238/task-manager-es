@@ -8,6 +8,7 @@ import {
   type SeededTeam,
 } from '../../lib/seedTeamsGeneric'
 import type { TeamRoleId } from '../../types/models'
+import { createBackendGroup } from '../../lib/backendApi'
 import AssistantBubble from './components/AssistantBubble'
 import UserBubble from './components/UserBubble'
 import WizardFooter from './components/WizardFooter'
@@ -89,6 +90,7 @@ export default function Step4TeamMapping({
   const [inlineAddDescription, setInlineAddDescription] = useState('')
   const [inlineAddSubmitting, setInlineAddSubmitting] = useState(false)
   const [inlineAddError, setInlineAddError] = useState<string | null>(null)
+  const inlineCreateRef = useRef<{ name: string; externalSubject: string; idempotencyKey: string } | null>(null)
 
   // Auto-scroll the newest bubble into view as the conversation grows. Fires
   // when the operator picks a path, switches paths, or stages/unstages a
@@ -171,6 +173,10 @@ export default function Step4TeamMapping({
     setSeedSubmitting(true)
     setSeedError(null)
     try {
+      if (localStorage.getItem('es_access_token')) {
+        setSeedError('WMS team creation does not support descriptions; the preset teams include descriptions and cannot be created without losing that data.')
+        return
+      }
       const seeded = await seedSelectedGenericTeams(
         profile.uid,
         Array.from(seedSelected),
@@ -260,6 +266,19 @@ export default function Step4TeamMapping({
     setManualCommitSubmitting(true)
     setManualError(null)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        if (stagedManualTeams.some((team) => team.description.trim())) {
+          throw new Error('WMS team creation does not support descriptions. Clear each description before creating teams.')
+        }
+        for (const team of stagedManualTeams) {
+          const response = await createBackendGroup(token, team.name.trim(), `team-${team.tempKey}`, team.tempKey)
+          if (!response.teamId || !response.principalId) throw new Error('WMS did not return both team and principal IDs.')
+        }
+        setStagedManualTeams([])
+        setEmptyMode('idle')
+        return
+      }
       for (const team of stagedManualTeams) {
         await createBareTeam(profile.uid, team.name, team.description)
       }
@@ -285,6 +304,25 @@ export default function Step4TeamMapping({
     setInlineAddSubmitting(true)
     setInlineAddError(null)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        if (inlineAddDescription.trim()) throw new Error('WMS team creation does not support descriptions. Clear the description before creating this team.')
+        if (!inlineCreateRef.current || inlineCreateRef.current.name !== trimmedName) {
+          inlineCreateRef.current = {
+            name: trimmedName,
+            externalSubject: `team-${crypto.randomUUID()}`,
+            idempotencyKey: crypto.randomUUID(),
+          }
+        }
+        const operation = inlineCreateRef.current
+        const response = await createBackendGroup(token, trimmedName, operation.externalSubject, operation.idempotencyKey)
+        if (!response.teamId || !response.principalId) throw new Error('WMS did not return both team and principal IDs.')
+        inlineCreateRef.current = null
+        setInlineAddName('')
+        setInlineAddDescription('')
+        setShowInlineAdd(false)
+        return
+      }
       await createBareTeam(profile.uid, trimmedName, inlineAddDescription)
       setInlineAddName('')
       setInlineAddDescription('')

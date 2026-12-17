@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Timestamp } from 'firebase/firestore'
 import { useAllTeams } from '../../hooks/useAllTeams'
@@ -39,9 +39,11 @@ import TaskActivitySection from './TaskActivitySection'
 import SubmitForReviewModal from '../workflow/SubmitForReviewModal'
 import SendBackModal from '../workflow/SendBackModal'
 import type { Task, TaskPriority, TaskStatus, Team, User } from '../../types/models'
+import { assignBackendWorkItem, decideBackendWorkItemReview, deleteBackendWorkItem, patchBackendWorkItem, transitionBackendWorkItem } from '../../lib/backendApi'
 
 interface Props {
   task: Task
+  onBackendMutation?: () => void
 }
 
 const PRIORITY_STYLES: Record<TaskPriority, { label: string; cls: string }> = {
@@ -158,10 +160,10 @@ function SubtaskRow({ task, users }: { task: Task; users: Map<string, User> }) {
   )
 }
 
-export default function TaskDetailContent({ task }: Props) {
-  const { teams } = useAllTeams()
-  const { users } = useAllUsers()
-  const { subtasks, loading: subtasksLoading, error: subtasksError } = useSubtasks(task.id)
+export default function TaskDetailContent({ task, onBackendMutation }: Props) {
+  const { teams, loading: teamsLoading, error: teamsError } = useAllTeams()
+  const { users, getUsersByIds, loading: usersLoading, searchError: usersError } = useAllUsers()
+  const { subtasks, loading: subtasksLoading, error: subtasksError, refresh: refreshSubtasks } = useSubtasks(task.id)
   const { isAdmin, isProjectOwner, isTeamLead } = usePermissions(task.projectId, task.teamId)
   const taskPerms = useTaskPermissions(task)
   const { user, profile } = useAuth()
@@ -192,6 +194,7 @@ export default function TaskDetailContent({ task }: Props) {
   const [editing, setEditing] = useState(false)
   const [editTitle, setEditTitle] = useState(task.title)
   const [editDescription, setEditDescription] = useState(task.description)
+  const [editPriority, setEditPriority] = useState<TaskPriority>(task.priority)
   // 'YYYY-MM-DD' (empty = no due date). Parsed/formatted in UTC to round-trip
   // symmetrically with creation (Timestamp.fromDate(new Date('YYYY-MM-DD'))).
   const [editDueDate, setEditDueDate] = useState('')
@@ -202,6 +205,15 @@ export default function TaskDetailContent({ task }: Props) {
     () => teams.find((t) => t.id === task.teamId) ?? null,
     [teams, task.teamId],
   )
+  const assigneeProfileIdsKey = Array.from(new Set([
+    ...(team ? [team.leadId, ...team.memberIds] : []),
+    task.assigneeId ?? '',
+  ].filter(Boolean))).sort().join('\u0000')
+
+  useEffect(() => {
+    if (!localStorage.getItem('es_access_token') || !assigneeProfileIdsKey) return
+    void getUsersByIds(assigneeProfileIdsKey.split('\u0000'))
+  }, [assigneeProfileIdsKey, getUsersByIds])
 
   const userById = useMemo(() => {
     const m = new Map<string, User>()
@@ -243,6 +255,7 @@ export default function TaskDetailContent({ task }: Props) {
   function startEditing() {
     setEditTitle(task.title)
     setEditDescription(task.description)
+    setEditPriority(task.priority)
     setEditDueDate(task.dueDate ? task.dueDate.toDate().toISOString().slice(0, 10) : '')
     setEditError(null)
     setEditing(true)
@@ -257,6 +270,20 @@ export default function TaskDetailContent({ task }: Props) {
     setSavingEdit(true)
     setEditError(null)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        const version = (task as Task & { version?: number }).version
+        if (version == null) throw new Error('Task version is missing. Reload the task and try again.')
+        await patchBackendWorkItem(token, task.id, version, {
+          title: editTitle.trim(),
+          description: editDescription,
+          dueAt: editDueDate ? new Date(editDueDate).toISOString() : null,
+          priority: editPriority === 'high' ? 3 : editPriority === 'low' ? 1 : 2,
+        })
+        onBackendMutation?.()
+        setEditing(false)
+        return
+      }
       await updateTaskDetails({
         taskId: task.id,
         title: editTitle,
@@ -270,6 +297,19 @@ export default function TaskDetailContent({ task }: Props) {
       setEditError(e instanceof Error ? e.message : 'Failed to save changes')
     } finally {
       setSavingEdit(false)
+    }
+  }
+
+  async function handleDeleteTask() {
+    const token = localStorage.getItem('es_access_token')
+    if (!token || !window.confirm('Delete this task? This cannot be undone.')) return
+    try {
+      const version = (task as Task & { version?: number }).version
+      if (version == null) throw new Error('Task version is missing. Reload the task and try again.')
+      await deleteBackendWorkItem(token, task.id, version)
+      navigate(`/projects/${task.projectId}/boards`, { replace: true })
+    } catch (e) {
+      setEditError(e instanceof Error ? e.message : 'Could not delete task.')
     }
   }
 
@@ -304,6 +344,14 @@ export default function TaskDetailContent({ task }: Props) {
       // transitionTaskFromReview so reviewerId is cleared and parent counters
       // roll up cleanly. Prevents direct state writes from bypassing the helper.
       if (isReviewStatus(task.status) && next === reviewApproveTarget(task.status, techOn)) {
+        const token = localStorage.getItem('es_access_token')
+        if (token) {
+          const version = (task as Task & { version?: number }).version
+          if (version == null) throw new Error('Task version is missing. Reload the task and try again.')
+          await decideBackendWorkItemReview(token, task.id, version, 'approve')
+          onBackendMutation?.()
+          return
+        }
         await transitionTaskFromReview({
           taskId: task.id,
           decision: 'approve',
@@ -311,6 +359,14 @@ export default function TaskDetailContent({ task }: Props) {
           authorName: profile.displayName,
           techStatuses: techOn,
         })
+        return
+      }
+      const backendToken = localStorage.getItem('es_access_token')
+      if (backendToken) {
+        const version = (task as Task & { version?: number }).version
+        if (version == null) throw new Error('Task version is missing. Reload the task and try again.')
+        await transitionBackendWorkItem(backendToken, task.id, version, next)
+        onBackendMutation?.()
         return
       }
       await setTaskStatus({
@@ -332,6 +388,14 @@ export default function TaskDetailContent({ task }: Props) {
     if (!user || !profile) return
     setStatusError(null)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        const version = (task as Task & { version?: number }).version
+        if (version == null) throw new Error('Task version is missing. Reload the task and try again.')
+        await assignBackendWorkItem(token, task.id, version, next.assigneeId)
+        onBackendMutation?.()
+        return
+      }
       await setTaskAssignee({
         taskId: task.id,
         assigneeId: next.assigneeId,
@@ -350,6 +414,14 @@ export default function TaskDetailContent({ task }: Props) {
     setApproving(true)
     setApproveError(null)
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        const version = (task as Task & { version?: number }).version
+        if (version == null) throw new Error('Task version is missing. Reload the task and try again.')
+        await decideBackendWorkItemReview(token, task.id, version, 'approve')
+        onBackendMutation?.()
+        return
+      }
       await transitionTaskFromReview({
         taskId: task.id,
         decision: 'approve',
@@ -448,6 +520,8 @@ export default function TaskDetailContent({ task }: Props) {
             task={task}
             users={userById}
             teams={teamById}
+            profileLoading={teamsLoading || usersLoading}
+            profileError={teamsError ?? usersError}
             onChange={handleAssigneeChange}
             disabled={!canEdit}
           />
@@ -455,7 +529,7 @@ export default function TaskDetailContent({ task }: Props) {
         {/* Not gated by canEdit: anyone viewing the task may estimate it;
             every change is audited and shows in Activity. */}
         <HeaderField label="Estimate">
-          <EstimateControl task={task} />
+          <EstimateControl task={task} onBackendMutation={onBackendMutation} />
         </HeaderField>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {canEdit && !editing && (
@@ -565,6 +639,14 @@ export default function TaskDetailContent({ task }: Props) {
             />
           </div>
           <div className="space-y-1.5">
+            {localStorage.getItem('es_access_token') && <>
+              <label htmlFor="edit-task-priority" className="text-xs font-medium uppercase tracking-wider text-fg-subtle">Priority</label>
+              <select id="edit-task-priority" value={editPriority} onChange={(e) => setEditPriority(e.target.value as TaskPriority)} className="w-full rounded-lg border border-line bg-fill-2 px-3 py-2 text-sm text-fg outline-none focus:border-brand-edge">
+                <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+              </select>
+            </>}
+          </div>
+          <div className="space-y-1.5">
             <label htmlFor="edit-task-due" className="text-xs font-medium uppercase tracking-wider text-fg-subtle">
               Due date
             </label>
@@ -593,6 +675,7 @@ export default function TaskDetailContent({ task }: Props) {
             </div>
           )}
           <div className="flex gap-2">
+            {localStorage.getItem('es_access_token') && <button type="button" onClick={() => void handleDeleteTask()} disabled={savingEdit} className="mr-auto rounded-md border border-tone-danger-bd bg-tone-danger-bg px-4 py-2 text-xs font-medium text-tone-danger-fg transition hover:opacity-90 disabled:opacity-60">Delete task</button>}
             <button
               type="button"
               onClick={() => setEditing(false)}
@@ -627,7 +710,7 @@ export default function TaskDetailContent({ task }: Props) {
               </span>
             </h3>
             {canAddSubtask && (
-              <AddSubtaskForm parent={task} users={userById} teams={teamById} />
+              <AddSubtaskForm parent={task} users={userById} teams={teamById} onCreated={() => { refreshSubtasks(); onBackendMutation?.() }} />
             )}
           </div>
 
@@ -694,11 +777,13 @@ export default function TaskDetailContent({ task }: Props) {
         onClose={() => setSubmitReviewOpen(false)}
         task={task}
         targetStatus={reviewTarget}
+        onBackendMutation={onBackendMutation}
       />
       <SendBackModal
         open={sendBackOpen}
         onClose={() => setSendBackOpen(false)}
         task={task}
+        onBackendMutation={onBackendMutation}
       />
       <DuplicateTaskModal
         open={duplicateOpen}

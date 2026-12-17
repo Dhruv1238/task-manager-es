@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import {  onSnapshot } from 'firebase/firestore'
 import { useAllUsers } from '../hooks/useAllUsers'
+import { useAllTeams } from '../hooks/useAllTeams'
 import { useAllProjects } from '../hooks/useAllProjects'
 import { useTeamTasks } from '../hooks/useTeamTasks'
 import { usePermissions } from '../hooks/usePermissions'
@@ -9,12 +9,13 @@ import AddTeamMemberModal from '../components/admin/AddTeamMemberModal'
 import RemoveMemberConfirmModal from '../components/admin/RemoveMemberConfirmModal'
 import Modal from '../components/ui/Modal'
 import { useAuth } from '../contexts/AuthContext'
-import { setTeamLead, setTeamStatus, tenantDoc } from '../lib/firestore'
+import { setTeamLead, setTeamStatus } from '../lib/firestore'
+import { patchBackendGroup, setBackendGroupLead } from '../lib/backendApi'
 import { isProjectLive } from '../lib/projectStatus'
 import MemberWorkload from '../components/charts/MemberWorkload'
 import WeeklyCompletionLine from '../components/charts/WeeklyCompletionLine'
 import StatusDonut from '../components/charts/StatusDonut'
-import type { ProjectStatus, Team, User } from '../types/models'
+import type { ProjectStatus, User } from '../types/models'
 
 type TeamTab = 'overview' | 'analytics'
 
@@ -66,9 +67,6 @@ function formatDate(ts?: { toDate(): Date }): string {
 
 export default function TeamDetail() {
   const { teamId } = useParams<{ teamId: string }>()
-  const [team, setTeam] = useState<Team | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [notFound, setNotFound] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
   const [removing, setRemoving] = useState<User | null>(null)
   const [promotingLeadUid, setPromotingLeadUid] = useState<string | null>(null)
@@ -76,7 +74,11 @@ export default function TeamDetail() {
   const [teamStatusSaving, setTeamStatusSaving] = useState(false)
   const [teamStatusError, setTeamStatusError] = useState<string | null>(null)
   const [tab, setTab] = useState<TeamTab>('overview')
-  const { users } = useAllUsers()
+  const { users, getUsersByIds, searchError: profileError } = useAllUsers()
+  const { teams, loading: teamsLoading, error: teamsError } = useAllTeams()
+  const team = teams.find((item) => item.id === teamId) ?? null
+  const loading = Boolean(teamId && teamsLoading && !teamsError)
+  const notFound = Boolean(teamId && !teamsLoading && !teamsError && !team)
   const { projects } = useAllProjects()
   const { tasks: teamTasks } = useTeamTasks(teamId)
   const { isAdmin, isTeamLead, can } = usePermissions(undefined, teamId)
@@ -86,22 +88,10 @@ export default function TeamDetail() {
   const canManageTeamStatus = isAdmin || can('teams', 'update')
 
   useEffect(() => {
-    if (!teamId) return
-    return onSnapshot(
-      tenantDoc('teams', teamId),
-      (snap) => {
-        if (!snap.exists()) {
-          setNotFound(true)
-          setTeam(null)
-        } else {
-          setTeam({ ...(snap.data() as Team), id: snap.id })
-          setNotFound(false)
-        }
-        setLoading(false)
-      },
-      () => setLoading(false),
-    )
-  }, [teamId])
+    if (team && localStorage.getItem('es_access_token')) {
+      void getUsersByIds(Array.from(new Set([team.leadId, ...team.memberIds].filter(Boolean))))
+    }
+  }, [team, getUsersByIds])
 
   const userById = useMemo(() => {
     const m = new Map<string, User>()
@@ -115,6 +105,10 @@ export default function TeamDetail() {
         Loading team…
       </div>
     )
+  }
+
+  if (teamsError) {
+    return <div role="alert" className="mx-auto max-w-5xl px-4 py-12 text-center text-sm text-tone-danger-fg sm:px-6 lg:px-8">Could not load team: {teamsError}</div>
   }
 
   if (notFound || !team) {
@@ -151,13 +145,19 @@ export default function TeamDetail() {
     setTeamStatusError(null)
     setTeamStatusSaving(true)
     try {
-      await setTeamStatus({
-        teamId: currentTeam.id,
-        teamName: currentTeam.name,
-        status: nextStatus,
-        actorId: authUser.uid,
-        actorName: profile?.displayName ?? authUser.email ?? 'Admin',
-      })
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        if (!currentTeam.backendPrincipalId) throw new Error('WMS principal ID is unavailable for this team.')
+        await patchBackendGroup(token, currentTeam.backendPrincipalId, { status: nextStatus === 'active' ? 'ACTIVE' : 'SUSPENDED' })
+      } else {
+        await setTeamStatus({
+          teamId: currentTeam.id,
+          teamName: currentTeam.name,
+          status: nextStatus,
+          actorId: authUser.uid,
+          actorName: profile?.displayName ?? authUser.email ?? 'Admin',
+        })
+      }
       setTeamStatusDialogOpen(false)
     } catch (error) {
       setTeamStatusError(error instanceof Error ? error.message : 'Could not update this team.')
@@ -301,6 +301,12 @@ export default function TeamDetail() {
       ) : (
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="lg:col-span-2">
+          {profileError && (
+            <p role="alert" className="mb-3 rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-3 py-2 text-sm text-tone-danger-fg">Could not resolve member profiles: {profileError}</p>
+          )}
+          {teamStatusError && !teamStatusDialogOpen && (
+            <p role="alert" className="mb-3 rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-3 py-2 text-sm text-tone-danger-fg">{teamStatusError}</p>
+          )}
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-sm font-medium uppercase tracking-wider text-fg-subtle">
               Members
@@ -353,6 +359,11 @@ export default function TeamDetail() {
                             if (!authUser) return
                             setPromotingLeadUid(m.uid)
                             try {
+                              const token = localStorage.getItem('es_access_token')
+                              if (token) {
+                                await setBackendGroupLead(token, team.id, m.uid)
+                                return
+                              }
                               await setTeamLead({
                                 teamId: team.id,
                                 newLeadUid: m.uid,
@@ -361,6 +372,8 @@ export default function TeamDetail() {
                                 teamName: team.name,
                                 fromLeadId: team.leadId,
                               })
+                            } catch (error) {
+                              setTeamStatusError(error instanceof Error ? error.message : 'Could not update the team lead.')
                             } finally {
                               setPromotingLeadUid(null)
                             }
@@ -460,7 +473,7 @@ export default function TeamDetail() {
             <div className="mt-3 flex items-center justify-between">
               <span className="text-fg-subtle">Created</span>
               <span className="text-fg-strong">
-                {team.createdAt?.toDate().toLocaleDateString(undefined, {
+                {team.createdAt?.toDate?.().toLocaleDateString(undefined, {
                   year: 'numeric',
                   month: 'short',
                   day: 'numeric',

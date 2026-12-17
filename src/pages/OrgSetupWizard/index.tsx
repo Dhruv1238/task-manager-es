@@ -15,6 +15,7 @@ import {
 } from '../../contexts/AppConfigContext'
 import { useAllTeams } from '../../hooks/useAllTeams'
 import type { OrgStructure } from '../../types/models'
+import { setBackendTeamRole, setBackendTeamRoles } from '../../lib/backendApi'
 import WizardShell from './components/WizardShell'
 import Step1LeadRole from './Step1LeadRole'
 import Step2TeamTypes from './Step2TeamTypes'
@@ -137,14 +138,29 @@ export default function OrgSetupWizard() {
       const mappedEntries = Object.entries(draft.teamMappings).filter(
         ([, m]) => m.roleId !== null,
       )
-      for (const [teamId, mapping] of mappedEntries) {
-        batch.update(tenantDoc('teams', teamId), {
-          teamRoleId: mapping.roleId,
-          workTypes: mapping.workTypes,
-        })
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        const roles = [
+          ...(draft.teamRoles.hasCoordinator ? [{ id: 'coordinator', label: 'Client coordination' }] : []),
+          ...(draft.teamRoles.hasValidator ? [{ id: 'validator', label: 'Reviews work' }] : []),
+          ...(draft.teamRoles.hasSpecialist ? [{ id: 'specialist', label: 'Specialist team' }] : []),
+        ]
+        await setBackendTeamRoles(token, roles)
+        await Promise.all(mappedEntries.map(([teamId, mapping]) => setBackendTeamRole(token, teamId, mapping.roleId)))
+      } else {
+        for (const [teamId, mapping] of mappedEntries) {
+          batch.update(tenantDoc('teams', teamId), {
+            teamRoleId: mapping.roleId,
+            workTypes: mapping.workTypes,
+          })
+        }
       }
 
       await batch.commit()
+
+      if (token && mappedEntries.some(([, mapping]) => mapping.workTypes.length > 0)) {
+        throw new Error('Team roles were saved, but WMS does not support per-team work-type assignments yet. Clear those selections or ask the backend team to add that API before completing setup.')
+      }
 
       // Optimistic context update so other parts of the app see the new
       // labels immediately (no Firestore round-trip required).

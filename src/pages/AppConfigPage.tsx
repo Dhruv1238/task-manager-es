@@ -27,6 +27,8 @@ import { useAllProjects } from '../hooks/useAllProjects'
 import { isProjectClosed } from '../lib/projectStatus'
 import Modal from '../components/ui/Modal'
 import UserPicker from '../components/ui/UserPicker'
+import { usePermissions } from '../hooks/usePermissions'
+import { hasBackendCapability } from '../lib/backendPermissions'
 
 // Defensive against plain {seconds, nanoseconds} objects coming back from the
 // localStorage cache when a Timestamp field wasn't explicitly rehydrated to a
@@ -51,7 +53,13 @@ function formatDate(ts: Timestamp | { seconds?: number; nanoseconds?: number } |
 
 
 export default function AppConfigPage() {
-  const { user, profile } = useAuth()
+  const { user, profile, backendAccess } = useAuth()
+  const { isSuperAdmin } = usePermissions()
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
+  const canManageRoles = backendMode
+    ? hasBackendCapability(backendAccess, 'role_define') && hasBackendCapability(backendAccess, 'role_assign')
+    : isSuperAdmin
+  const canRerunSetup = backendMode ? hasBackendCapability(backendAccess, 'tenant_configure') : isSuperAdmin
   const { config: cachedConfig } = useAppConfigContext()
   const { config: liveConfig } = useAppConfigLive()
 
@@ -71,7 +79,7 @@ export default function AppConfigPage() {
             already in flight keeps its current settings.
           </p>
         </div>
-        {profile?.globalRole === 'super_admin' && (
+        {canRerunSetup && (
         <Link
           to="/admin/setup"
           title="Walk through the setup wizard again — values are pre-filled with what you have now."
@@ -115,7 +123,7 @@ export default function AppConfigPage() {
       {/* Roles, hierarchy & module access live on their own page (/admin/roles).
           super_admin-only — the destination route is guarded by SuperAdminRoute,
           so we only surface the entry point to users who can actually open it. */}
-      {profile?.globalRole === 'super_admin' && (
+      {canManageRoles && (
         <section className="mb-6 rounded-2xl border border-line bg-fill-1 p-5">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -144,7 +152,7 @@ export default function AppConfigPage() {
 
       <WorkflowsSection adminUid={user?.uid ?? null} />
 
-      {profile?.globalRole === 'super_admin' && (
+      {isSuperAdmin && (
         <FeaturesSection baseline={baseline} adminUid={user?.uid ?? null} />
       )}
 

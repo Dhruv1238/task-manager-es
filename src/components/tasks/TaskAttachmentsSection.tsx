@@ -1,10 +1,11 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Timestamp } from 'firebase/firestore'
 import { useAuth } from '../../contexts/AuthContext'
 import { uploadAsset } from '../../lib/uploadAsset'
 import { addTaskAttachment, removeTaskAttachment } from '../../lib/firestore'
 import FileBadge, { formatFileSize } from '../ui/FileBadge'
 import type { Attachment } from '../../types/models'
+import { deleteBackendAttachment, getBackendAttachmentDownload, listBackendAttachments, presignBackendAttachment, registerBackendAttachment } from '../../lib/backendApi'
 
 interface Props {
   taskId: string
@@ -26,7 +27,30 @@ export default function TaskAttachmentsSection({
   const { user, profile } = useAuth()
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [backendAttachments, setBackendAttachments] = useState<Attachment[] | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const token = localStorage.getItem('es_access_token')
+    if (!token) return
+    let cancelled = false
+    listBackendAttachments(token, taskId).then((rows) => {
+      if (cancelled) return
+      setBackendAttachments(rows)
+    }).catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : 'Could not load attachments') })
+    return () => { cancelled = true }
+  }, [taskId])
+  const visibleAttachments = backendAttachments ?? attachments
+
+  async function openAttachment(attachment: Attachment) {
+    const token = localStorage.getItem('es_access_token')
+    if (!token) { window.open(attachment.url, '_blank', 'noopener,noreferrer'); return }
+    try {
+      const url = await getBackendAttachmentDownload(token, attachment.id)
+      const opened = window.open(url, '_blank', 'noopener,noreferrer')
+      if (!opened) window.location.assign(url)
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not open attachment') }
+  }
 
   async function handleFilesSelected(e: React.ChangeEvent<HTMLInputElement>) {
     if (!user) return
@@ -43,7 +67,34 @@ export default function TaskAttachmentsSection({
     setError(null)
     setUploading(true)
     try {
+      const token = localStorage.getItem('es_access_token')
+      let uploadedToBackend = false
       for (const f of files) {
+        if (token) {
+          uploadedToBackend = true
+          const presigned = await presignBackendAttachment(token, taskId, f)
+          const uploadUrl = presigned.uploadUrl ?? presigned.url
+          const s3Key = presigned.s3Key ?? presigned.key
+          if (!uploadUrl || !s3Key) throw new Error('WMS did not return an upload URL and storage key.')
+          const put = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': f.type || 'application/octet-stream' }, body: f })
+          if (!put.ok) throw new Error(`File upload failed (${put.status}).`)
+          const registered = await registerBackendAttachment(token, taskId, {
+            s3Key, fileName: f.name, contentType: f.type || 'application/octet-stream', sizeBytes: f.size,
+          })
+          const registeredId = registered.id ?? registered.attachmentId
+          if (!registeredId) throw new Error('WMS did not return the uploaded attachment ID.')
+          const uploadedAt = typeof registered.createdAt === 'string' || typeof registered.createdAt === 'number'
+            ? Timestamp.fromDate(new Date(registered.createdAt))
+            : Timestamp.now()
+          setBackendAttachments((current) => current ? [...current, {
+            id: registeredId,
+            name: registered.fileName ?? f.name,
+            url: registered.downloadUrl ?? '', key: registered.s3Key ?? s3Key,
+            mimeType: registered.contentType ?? f.type, sizeBytes: registered.sizeBytes ?? f.size,
+            uploadedBy: user.uid, uploadedAt,
+          }] : current)
+          continue
+        }
         const result = await uploadAsset(f)
         const attachment: Attachment = {
           id: crypto.randomUUID(),
@@ -64,6 +115,10 @@ export default function TaskAttachmentsSection({
           projectId,
         })
       }
+      if (uploadedToBackend) {
+        const fresh = await listBackendAttachments(token!, taskId)
+        setBackendAttachments(fresh)
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Upload failed')
     } finally {
@@ -74,6 +129,12 @@ export default function TaskAttachmentsSection({
   async function removeAttachment(att: Attachment) {
     if (!user) return
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        await deleteBackendAttachment(token, att.id)
+        setBackendAttachments((current) => current?.filter((item) => item.id !== att.id) ?? current)
+        return
+      }
       await removeTaskAttachment({
         taskId,
         attachment: att,
@@ -91,7 +152,7 @@ export default function TaskAttachmentsSection({
     <div>
       <div className="mb-3 flex items-center justify-between">
         <h3 className="text-sm font-medium uppercase tracking-wider text-fg-subtle">
-          Attachments <span className="text-fg-muted">({attachments.length})</span>
+          Attachments <span className="text-fg-muted">({visibleAttachments.length})</span>
         </h3>
         {canEdit && (
           <>
@@ -136,13 +197,13 @@ export default function TaskAttachmentsSection({
         </div>
       )}
 
-      {attachments.length === 0 ? (
+      {visibleAttachments.length === 0 ? (
         <div className="rounded-xl border border-dashed border-line bg-card p-6 text-center text-xs text-fg-subtle">
           No attachments yet.
         </div>
       ) : (
         <div className="grid gap-2 sm:grid-cols-2">
-          {attachments.map((a) => {
+          {visibleAttachments.map((a) => {
             const canRemove =
               canEdit && (user?.uid === a.uploadedBy || canEdit)
             return (
@@ -150,10 +211,9 @@ export default function TaskAttachmentsSection({
                 key={a.id}
                 className="group relative flex items-center gap-3 rounded-xl border border-line bg-card p-3 transition hover:border-line-strong hover:bg-fill-2"
               >
-                <a
-                  href={a.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <button
+                  type="button"
+                  onClick={() => void openAttachment(a)}
                   className="flex flex-1 items-center gap-3 min-w-0"
                 >
                   <FileBadge mimeType={a.mimeType} fileName={a.name} size={36} />
@@ -161,7 +221,7 @@ export default function TaskAttachmentsSection({
                     <div className="truncate text-sm font-medium text-fg">{a.name}</div>
                     <div className="text-xs text-fg-subtle">{formatFileSize(a.sizeBytes)}</div>
                   </div>
-                </a>
+                </button>
                 {canRemove && (
                   <button
                     type="button"

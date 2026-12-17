@@ -8,6 +8,7 @@ import {
   generateTempPassword,
   type CreateMemberResult,
 } from '../../lib/createMember'
+import { usePermissions } from '../../hooks/usePermissions'
 
 interface Props {
   open: boolean
@@ -40,6 +41,7 @@ function friendlyError(err: unknown): string {
 
 export default function NewMemberModal({ open, onClose, onCreated }: Props) {
   const { user, profile } = useAuth()
+  const { isSuperAdmin } = usePermissions()
   const org = useOrgStructure()
   const roles = useMemo(() => org.roleHierarchy ?? [], [org.roleHierarchy])
   // The most basic role = lowest authority (highest level number, then order).
@@ -57,7 +59,7 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
 
   // Only super admins can adjust roles at creation; everyone else gets the
   // default basic role assigned silently.
-  const canPickRole = profile?.globalRole === 'super_admin'
+  const canPickRole = isSuperAdmin
 
   useEffect(() => {
     if (open) {
@@ -79,6 +81,9 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
     setError(null)
     setSubmitting(true)
     try {
+      if (localStorage.getItem('es_access_token')) {
+        throw new Error('Member creation is not available through the current backend contract. Ask an administrator to provision the user in UMS first.')
+      }
       const tempPassword = generateTempPassword()
       const finalRoleIds = canPickRole ? roleIds : mostBasicId ? [mostBasicId] : []
       const res = await createMember(

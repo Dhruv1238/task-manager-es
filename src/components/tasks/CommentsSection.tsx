@@ -7,6 +7,7 @@ import { addComment } from '../../lib/firestore'
 import MentionAutocomplete from './MentionAutocomplete'
 import MentionText from './MentionText'
 import type { Comment, User } from '../../types/models'
+import { addBackendWorkItemComment } from '../../lib/backendApi'
 
 interface Props {
   taskId: string
@@ -103,9 +104,10 @@ function CommentItem({ comment, users }: { comment: Comment; users: Map<string, 
 }
 
 export default function CommentsSection({ taskId, users, projectId, taskTitle }: Props) {
+  const postKey = useRef<{ content: string; key: string } | null>(null)
   const { user, profile } = useAuth()
   const mentionsOn = useFeature('notifications')
-  const { comments, loading } = useComments(taskId)
+  const { comments, loading, refresh } = useComments(taskId)
   const [draft, setDraft] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -193,6 +195,18 @@ export default function CommentsSection({ taskId, users, projectId, taskTitle }:
       new Set(mentioned.filter((m) => tokenSurvives(draft, m.displayName)).map((m) => m.uid)),
     )
     try {
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        const idempotencyKey = postKey.current?.content === content ? postKey.current.key : crypto.randomUUID()
+        postKey.current = { content, key: idempotencyKey }
+        await addBackendWorkItemComment(token, taskId, content, mentionsOn ? mentionedUids : [], idempotencyKey)
+        postKey.current = null
+        refresh()
+        setDraft('')
+        setMentioned([])
+        setMention(null)
+        return
+      }
       await addComment({
         taskId,
         authorId: user.uid,

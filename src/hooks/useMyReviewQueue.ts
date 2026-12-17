@@ -3,6 +3,7 @@ import {  onSnapshot, query, where } from 'firebase/firestore'
 import { tenantCol } from '../lib/firestore'
 import { REVIEW_STATUSES } from '../lib/taskStatus'
 import type { Task } from '../types/models'
+import { getBackendWorkItem, getCurrentUser, listBackendMyReviews, mapBackendWorkItems } from '../lib/backendApi'
 
 // Tasks where I am the named reviewer and the task is in the review pipeline
 // (in_review, or in_uat under the tech status set) — delta §7.1. Deliberately
@@ -27,6 +28,22 @@ export function useMyReviewQueue(uid: string | null | undefined): {
       return
     }
     setLoading(true)
+    const token = localStorage.getItem('es_access_token')
+    if (token) {
+      let cancelled = false
+      getCurrentUser(token).then(async (currentUser) => {
+        if (currentUser.userId !== uid) throw new Error('WMS only exposes the signed-in user review queue; another user review queue is unavailable.')
+        return listBackendMyReviews(token)
+      }).then(async (rows) => {
+        const fullItems = await Promise.all(rows.map((review) => getBackendWorkItem(token, review.workItemId)))
+        if (!cancelled) {
+          setTasks(await mapBackendWorkItems(token, fullItems))
+          setError(null)
+        }
+      }).catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : 'Could not load your reviews.') })
+        .finally(() => { if (!cancelled) setLoading(false) })
+      return () => { cancelled = true }
+    }
     const q = query(
       tenantCol('tasks'),
       where('reviewerId', '==', uid),

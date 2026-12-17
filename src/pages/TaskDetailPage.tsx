@@ -4,7 +4,7 @@ import TaskDetailContent from '../components/tasks/TaskDetailContent'
 
 export default function TaskDetailPage() {
   const { taskId } = useParams<{ taskId: string }>()
-  const { task, loading } = useTask(taskId)
+  const { task, loading, refresh } = useTask(taskId)
 
   if (loading) {
     return (
@@ -47,7 +47,7 @@ export default function TaskDetailPage() {
         {task.title}
       </h1>
 
-      <TaskDetailContent task={task} />
+      <TaskDetailContent task={task} onBackendMutation={refresh} />
     </div>
   )
 }

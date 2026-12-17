@@ -12,6 +12,7 @@ import {
 import { computeEffectivePermissions, can as canModuleOp } from '../lib/permissions/effectivePermissions'
 import type { Project, Team } from '../types/models'
 import type { EffectivePermissions, ModuleOp } from '../types/v2'
+import { hasBackendCapability, hasBackendModuleAccess } from '../lib/backendPermissions'
 
 export interface Permissions {
   // Global role flags
@@ -69,7 +70,8 @@ export interface Permissions {
 }
 
 export function usePermissions(projectId?: string, teamId?: string): Permissions {
-  const { profile } = useAuth()
+  const { profile, backendAccess } = useAuth()
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
   const org = useOrgStructure()
   const [project, setProject] = useState<Project | null>(null)
   const [team, setTeam] = useState<Team | null>(null)
@@ -133,7 +135,10 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
 
   return useMemo<Permissions>(() => {
     const uid = __IS_SANDBOX__ ? (effectiveUid ?? resolvedProfile?.uid ?? null) : profile?.uid ?? null
-    const role = resolvedProfile?.globalRole
+    // UMS roles identify the signed-in account; WMS effective-access is the
+    // authorization source for REST sessions. Never translate UMS ADMIN into
+    // an implicit WMS administrator.
+    const role = backendMode ? undefined : resolvedProfile?.globalRole
 
     const isSuperAdmin = role === 'super_admin'
     const isAdminOnly = role === 'admin'
@@ -167,9 +172,9 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
     // Phase 2d: the always-on operations capability. Admins, any project
     // role-holder, and the creator (baseline) may edit fields, reassign roles,
     // create tasks, and upload docs — at any stage, never author-configurable.
-    const canEditProjectMeta = Boolean(
-      project && !closed && (isAdmin || isAnyRoleHolder || isProjectCreator),
-    )
+    const canEditProjectMeta = Boolean(project && !closed && (backendMode
+      ? hasBackendCapability(backendAccess, 'space_manage')
+      : (isAdmin || isAnyRoleHolder || isProjectCreator)))
 
     // Status-update is orthogonal to the workflow engine: the status pill opens
     // a modal that calls updateProjectStatus directly. Phase 2d routes the gate
@@ -181,9 +186,11 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
       project && resolvedProfile && workflow
         ? canUpdateProjectStatus(project, workflow, resolvedProfile, projectTeams, org)
         : isProjectCreator || isAdmin
-    const canUpdateStatus = Boolean(project && !closed && canUpdateStatusResolved)
+    const canUpdateStatus = Boolean(project && !closed && (backendMode ? false : canUpdateStatusResolved))
     const canEditProject = Boolean(
-      project && (isSuperAdmin || isAnyRoleHolder || isProjectCreator) && !closed,
+      project && !closed && (backendMode
+        ? hasBackendCapability(backendAccess, 'space_manage')
+        : (isSuperAdmin || isAnyRoleHolder || isProjectCreator)),
     )
 
     // A user has project access iff their uid is in the denormalised accessKeys
@@ -221,6 +228,9 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
     const roleCtx = { roles, effective: effectivePermissions }
 
     function canPerform(actionId: string): boolean {
+      // The WMS docs do not map its rights to this app's workflow action IDs.
+      // Never let cached Firebase roles or a UMS global role grant REST actions.
+      if (backendMode) return false
       if (!project || !resolvedProfile || !workflow || closed) return false
       try {
         return evaluatorCanPerform(
@@ -238,6 +248,7 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
     }
 
     function can(moduleId: string, op: ModuleOp): boolean {
+      if (backendMode) return hasBackendModuleAccess(backendAccess, moduleId, op)
       return canModuleOp(effectivePermissions, moduleId, op)
     }
 
@@ -266,5 +277,5 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
       team,
       loading: projectLoading || teamLoading || projectTeamsLoading,
     }
-  }, [profile, resolvedProfile, org, workflow, project, team, projectTeams, projectLoading, teamLoading, projectTeamsLoading])
+  }, [profile, resolvedProfile, backendAccess, backendMode, org, workflow, project, team, projectTeams, projectLoading, teamLoading, projectTeamsLoading])
 }

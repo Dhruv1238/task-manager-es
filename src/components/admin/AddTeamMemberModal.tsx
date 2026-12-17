@@ -3,6 +3,7 @@ import { FirebaseError } from 'firebase/app'
 import Modal from '../ui/Modal'
 import UserPicker from '../ui/UserPicker'
 import { addMemberToTeam } from '../../lib/firestore'
+import { setBackendGroupMember } from '../../lib/backendApi'
 import { useAuth } from '../../contexts/AuthContext'
 import { useAllUsers } from '../../hooks/useAllUsers'
 
@@ -50,6 +51,12 @@ export default function AddTeamMemberModal({
     setSubmitting(true)
     try {
       const memberName = users.find((u) => u.uid === selectedUid)?.displayName
+      const token = localStorage.getItem('es_access_token')
+      if (token) {
+        await setBackendGroupMember(token, teamId, selectedUid, true)
+        onClose()
+        return
+      }
       await addMemberToTeam({
         teamId,
         uid: selectedUid,
