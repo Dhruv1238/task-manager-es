@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Timestamp, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore'
+import { limit, onSnapshot, orderBy, query, where } from 'firebase/firestore'
 import { tenantCol } from '../lib/firestore'
 import type { TimeEntry } from '../types/models'
-import { listBackendWorkItemTime } from '../lib/backendApi'
+import { listBackendWorkItemTime, mapBackendTimeEntry } from '../lib/backendApi'
 
 // A single task accumulates a handful of entries, not a feed. The cap is a
 // runaway guard, not pagination.
@@ -23,7 +23,7 @@ const FETCH_LIMIT = 100
  * Needs the composite index timeEntries(taskId ASC, createdAt DESC); until it
  * is deployed the query throws failed-precondition (surfaced as `error`).
  */
-export function useTaskTimeEntries(taskId: string | undefined) {
+export function useTaskTimeEntries(taskId: string | undefined, enabled = true) {
   const [entries, setEntries] = useState<TimeEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -31,7 +31,7 @@ export function useTaskTimeEntries(taskId: string | undefined) {
   const refresh = useCallback(() => setRefreshKey((key) => key + 1), [])
 
   useEffect(() => {
-    if (!taskId) {
+    if (!taskId || !enabled) {
       setEntries([])
       setLoading(false)
       return
@@ -44,24 +44,8 @@ export function useTaskTimeEntries(taskId: string | undefined) {
       listBackendWorkItemTime(token, taskId).then((rows) => {
         if (cancelled) return
         setEntries(rows.flatMap((row) => {
-          const id = row.id ?? row.entryId
-          const startedAt = row.startedAt ?? row.createdAt
-          if (!id || (typeof startedAt !== 'string' && typeof startedAt !== 'number')) return []
-          const createdAt = typeof row.createdAt === 'string' || typeof row.createdAt === 'number' ? row.createdAt : startedAt
-          return [{
-            id,
-            taskId,
-            uid: row.userId ?? row.principalId ?? '',
-            userName: row.userName ?? row.principalName ?? '',
-            taskTitle: row.taskTitle ?? '',
-            projectId: row.projectId ?? '',
-            projectTitle: row.projectTitle ?? '',
-            teamId: row.teamId ?? '',
-            minutes: typeof row.minutes === 'number' ? row.minutes : 0,
-            dateKey: String(startedAt).slice(0, 10),
-            createdAt: Timestamp.fromDate(new Date(createdAt)),
-            note: row.note ?? '',
-          }]
+          const entry = mapBackendTimeEntry(row, taskId)
+          return entry ? [entry] : []
         }))
       }).catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load time entries') })
         .finally(() => { if (!cancelled) setLoading(false) })
@@ -84,7 +68,7 @@ export function useTaskTimeEntries(taskId: string | undefined) {
         setLoading(false)
       },
     )
-  }, [taskId, refreshKey])
+  }, [taskId, refreshKey, enabled])
 
   return { entries, loading, error, refresh }
 }

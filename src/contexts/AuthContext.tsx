@@ -26,8 +26,8 @@ import { auth } from '../lib/firebase'
 import { tenantCol, tenantDoc } from '../lib/firestore'
 import { clearAllSyncStateForUser } from '../lib/chatSyncState'
 import type { GlobalRole, User as UserProfile } from '../types/models'
-import { getBackendFeatures, getBackendProfileName, getCurrentUser, getEffectiveAccess, searchBackendProfiles, sendOtp as requestOtp, verifyOtp } from '../lib/backendApi'
-import type { BackendApiRecord, BackendProfile } from '../lib/backendApi'
+import { getBackendFeatures, getCurrentUser, getEffectiveAccess, resolveAuthenticatedIdentity, sendOtp as requestOtp, verifyOtp } from '../lib/backendApi'
+import type { BackendApiRecord } from '../lib/backendApi'
 
 // Thrown during sign-in when the authenticated email has no matching record in
 // the workspace. Signals the auth listener to bounce the session and surface a
@@ -168,19 +168,9 @@ async function upsertUserProfile(u: FirebaseUser): Promise<UserProfile> {
 }
 
 async function resolveBackendUser(accessToken: string, raw: BackendApiRecord, fallbackEmail = '') {
-  const identity = raw.userId ?? raw.uid ?? raw.id
-  const uid = typeof identity === 'string' ? identity : ''
-  if (!uid) throw new Error('WMS current-user response did not contain a user ID.')
-  let upsProfile: BackendProfile | null = null
-  try {
-    upsProfile = (await searchBackendProfiles(accessToken, '', [uid]))[0] ?? null
-  } catch {
-    // A profile lookup must not prevent an otherwise valid UMS login.
-  }
-  const email = raw.email || fallbackEmail || upsProfile?.email || ''
-  const wmsName = [raw.displayName, raw.name].find((value) =>
-    typeof value === 'string' && value.trim() && value.trim().toLowerCase() !== String(email).trim().toLowerCase(),
-  )
+  const identity = await resolveAuthenticatedIdentity(accessToken, raw, fallbackEmail)
+  const uid = identity.userId
+  const email = identity.email
   const globalRole: GlobalRole = raw.globalRole === 'super_admin' || raw.globalRole === 'admin' || raw.globalRole === 'horizontal_lead'
     ? raw.globalRole
     : 'user'
@@ -190,7 +180,7 @@ async function resolveBackendUser(accessToken: string, raw: BackendApiRecord, fa
   return {
     uid,
     email,
-    displayName: getBackendProfileName(upsProfile) || wmsName?.trim() || '',
+    displayName: identity.displayName,
     globalRole,
     teamIds: Array.isArray(raw.teamIds) ? raw.teamIds.filter((teamId): teamId is string => typeof teamId === 'string') : [],
     createdAt,
@@ -207,12 +197,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [personaProfile, setPersonaProfile] = useState<UserProfile | null>(null)
   const [backendAccess, setBackendAccess] = useState<Record<string, unknown> | null>(null)
   const [backendFeatures, setBackendFeatures] = useState<Record<string, unknown> | null>(null)
+  const [backendSession, setBackendSession] = useState(() => Boolean(localStorage.getItem('es_access_token')))
 
   useEffect(() => {
     const token = localStorage.getItem('es_access_token')
     if (!token) return
     Promise.all([getCurrentUser(token), getEffectiveAccess(token), getBackendFeatures(token)]).then(async ([raw, access, features]) => {
-      const u = await resolveBackendUser(token, raw)
+      const u = await resolveBackendUser(token, raw, localStorage.getItem('es_user_email') ?? '')
       setUser(u)
       setProfile(u)
       setBackendAccess(access)
@@ -220,15 +211,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }).catch((err) => {
       localStorage.removeItem('es_access_token')
       localStorage.removeItem('es_refresh_token')
+      localStorage.removeItem('es_user_email')
       setUser(null)
       setProfile(null)
+      setBackendSession(false)
+      setBackendAccess(null)
+      setBackendFeatures(null)
       setSignInError(err instanceof Error ? err.message : 'Could not restore session.')
     })
       .finally(() => setLoading(false))
   }, [])
 
   useEffect(() => {
-    const expire = () => { setUser(null); setProfile(null); setSignInError('Your session expired. Please sign in again.') }
+    const expire = () => {
+      localStorage.removeItem('es_user_email')
+      setUser(null)
+      setProfile(null)
+      setBackendSession(false)
+      setBackendAccess(null)
+      setBackendFeatures(null)
+      setSignInError('Your session expired. Please sign in again.')
+    }
     window.addEventListener('backend-session-expired', expire)
     return () => window.removeEventListener('backend-session-expired', expire)
   }, [])
@@ -285,7 +288,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // everything else. Mirrors the sandbox persona-doc listener above.
   useEffect(() => {
     const uid = user?.uid
-    if (!uid) return
+    if (!uid || backendSession) return
     return onSnapshot(tenantDoc('users', uid), (snap) => {
       if (!snap.exists()) return
       const p = snap.data() as UserProfile
@@ -296,7 +299,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       setProfile(p)
     })
-  }, [user?.uid])
+  }, [user?.uid, backendSession])
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -312,9 +315,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (!otp) { await requestOtp(email); return }
           const session = await verifyOtp(email, otp)
           localStorage.setItem('es_access_token', session.accessToken)
+          localStorage.setItem('es_user_email', email)
           if (session.refreshToken) localStorage.setItem('es_refresh_token', session.refreshToken)
           const [raw, access, features] = await Promise.all([getCurrentUser(session.accessToken), getEffectiveAccess(session.accessToken), getBackendFeatures(session.accessToken)])
           const u = await resolveBackendUser(session.accessToken, raw, email)
+          setBackendSession(true)
           setUser(u)
           setProfile(u)
           setBackendAccess(access)
@@ -334,8 +339,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (uid) clearAllSyncStateForUser(uid)
         localStorage.removeItem('es_access_token')
         localStorage.removeItem('es_refresh_token')
+        localStorage.removeItem('es_user_email')
         setUser(null)
         setProfile(null)
+        setBackendSession(false)
         setBackendAccess(null)
         setBackendFeatures(null)
         if (__IS_SANDBOX__) await signOut(auth)

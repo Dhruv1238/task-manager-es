@@ -4,19 +4,22 @@ import { tenantCol } from '../lib/firestore'
 import type { Comment } from '../types/models'
 import { listBackendWorkItemComments } from '../lib/backendApi'
 
-export function useComments(taskId: string | undefined) {
+export function useComments(taskId: string | undefined, enabled = true) {
   const [comments, setComments] = useState<Comment[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const refresh = useCallback(() => setRefreshKey((key) => key + 1), [])
 
   useEffect(() => {
-    if (!taskId) {
+    if (!taskId || !enabled) {
       setComments([])
+      setError(null)
       setLoading(false)
       return
     }
     setLoading(true)
+    setError(null)
     const token = localStorage.getItem('es_access_token')
     if (token) {
       let cancelled = false
@@ -36,6 +39,8 @@ export function useComments(taskId: string | undefined) {
             createdAt: Timestamp.fromDate(new Date(date)),
           }]
         }))
+      }).catch((reason: unknown) => {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : 'Could not load comments.')
       }).finally(() => { if (!cancelled) setLoading(false) })
       return () => { cancelled = true }
     }
@@ -51,7 +56,7 @@ export function useComments(taskId: string | undefined) {
       },
       () => setLoading(false),
     )
-  }, [taskId, refreshKey])
+  }, [taskId, refreshKey, enabled])
 
-  return { comments, loading, refresh }
+  return { comments, loading, error, refresh }
 }

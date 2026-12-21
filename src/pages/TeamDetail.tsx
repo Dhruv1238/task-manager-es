@@ -84,8 +84,10 @@ export default function TeamDetail() {
   const { isAdmin, isTeamLead, can } = usePermissions(undefined, teamId)
   const { user: authUser, profile } = useAuth()
   // Admins, the team lead, or anyone the Role-Hierarchy grants Teams → Update.
-  const canManageRoster = isAdmin || isTeamLead || can('teams', 'update')
-  const canManageTeamStatus = isAdmin || can('teams', 'update')
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
+  // REST team writes require role_assign; Firebase retains the prior lead/admin rules.
+  const canManageRoster = backendMode ? can('teams', 'update') : isAdmin || isTeamLead || can('teams', 'update')
+  const canManageTeamStatus = backendMode ? can('teams', 'update') : isAdmin || can('teams', 'update')
 
   useEffect(() => {
     if (team && localStorage.getItem('es_access_token')) {

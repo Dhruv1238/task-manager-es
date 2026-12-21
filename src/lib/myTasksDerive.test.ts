@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import type { Timestamp } from 'firebase/firestore'
-import type { Task } from '../types/models'
+import type { Project, Task } from '../types/models'
 import {
   completedSinceKey,
+  attachProjectTitles,
   filterCompleted,
   finishedAtMs,
   groupByProjectTeam,
@@ -65,6 +66,17 @@ describe('groupByProjectTeam', () => {
 
   it('returns no groups for an empty list', () => {
     expect(groupByProjectTeam([])).toEqual([])
+  })
+})
+
+describe('attachProjectTitles', () => {
+  it('resolves task project titles from the loaded project list and keeps the missing-project fallback', () => {
+    const titled = attachProjectTitles(
+      [task({ id: 'assigned', projectId: 'general', projectTitle: undefined }), task({ id: 'missing', projectId: 'deleted', projectTitle: undefined })],
+      [{ id: 'general', title: 'General' } as Project],
+    )
+
+    expect(groupByProjectTeam(titled).map((project) => project.projectTitle)).toEqual(['General', '(Untitled project)'])
   })
 })
 

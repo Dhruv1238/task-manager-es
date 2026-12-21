@@ -1,17 +1,50 @@
 import { Timestamp } from 'firebase/firestore'
-import type { Attachment, Project, Task, Team, User } from '../types/models'
+import type { Attachment, Project, Task, Team, TimeEntry, User } from '../types/models'
+import { MAX_TIME_ENTRY_MINUTES } from './duration'
 
 const UMS_URL = import.meta.env.VITE_UMS_BASE_URL ?? 'https://user-mgt-svc-stg.eventstrat.ai'
 const WMS_URL = import.meta.env.VITE_WMS_BASE_URL ?? 'https://work-mgt-service-stg.eventstrat.ai'
 const UPS_URL = import.meta.env.VITE_UPS_BASE_URL ?? 'https://user-profile-service-stg.eventstrat.ai'
 const CLIENT_ID = import.meta.env.VITE_TENANT_ID ?? ''
+const UMS_TENANT_ID = import.meta.env.VITE_TENANT_ID ?? ''
 const EVENT_ID = import.meta.env.VITE_EVENT_ID ?? ''
+const TENANT_CODE = import.meta.env.VITE_TENANT_CODE ?? ''
 const requestKeys = new Map<string, string>()
 const inFlightGetRequests = new Map<string, Promise<unknown>>()
 const profileSearchCache = new Map<string, { expiresAt: number; profiles: BackendProfile[] }>()
 const profileSearchInFlight = new Map<string, Promise<BackendProfile[]>>()
+const knownUserCache = new Map<string, { expiresAt: number; users: BackendProfile[] }>()
+const knownUserInFlight = new Map<string, Promise<BackendProfile[]>>()
+const memberDirectoryCache = new Map<string, { expiresAt: number; page: BackendMemberPage }>()
+const memberDirectoryInFlight = new Map<string, Promise<BackendMemberPage>>()
+const principalDirectoryCache = new Map<string, { expiresAt: number; principals: BackendPrincipal[] }>()
+const principalDirectoryInFlight = new Map<string, Promise<BackendPrincipal[]>>()
+const principalProfilesCache = new Map<string, { expiresAt: number; profiles: BackendProfile[] }>()
+const principalProfilesInFlight = new Map<string, Promise<BackendProfile[]>>()
+const tenantMembershipCache = new Map<string, { expiresAt: number; memberships: BackendTenantMembership[] }>()
+const tenantMembershipInFlight = new Map<string, Promise<BackendTenantMembership[]>>()
+const umsUserCache = new Map<string, { expiresAt: number; user: UMSUser }>()
+const umsUserInFlight = new Map<string, Promise<UMSUser>>()
+const umsUserUnavailableCache = new Map<string, { expiresAt: number }>()
+const effectiveAccessCache = new Map<string, { expiresAt: number; access: Record<string, unknown> }>()
 const MAX_SAFE_GET_RETRIES = 2
 const MAX_PARALLEL_GROUP_MEMBER_REQUESTS = 4
+
+export function invalidateBackendMemberDirectory(accessToken: string): void {
+  for (const key of memberDirectoryCache.keys()) if (key.startsWith(`${accessToken}:`)) memberDirectoryCache.delete(key)
+  for (const key of memberDirectoryInFlight.keys()) if (key.startsWith(`${accessToken}:`)) memberDirectoryInFlight.delete(key)
+  for (const key of profileSearchCache.keys()) if (key.startsWith(`${accessToken}:`)) profileSearchCache.delete(key)
+  for (const key of profileSearchInFlight.keys()) if (key.startsWith(`${accessToken}:`)) profileSearchInFlight.delete(key)
+  principalDirectoryCache.delete(accessToken)
+  principalDirectoryInFlight.delete(accessToken)
+  principalProfilesCache.delete(accessToken)
+  principalProfilesInFlight.delete(accessToken)
+  tenantMembershipCache.delete(accessToken)
+  tenantMembershipInFlight.delete(accessToken)
+  for (const key of knownUserCache.keys()) if (key.startsWith(`${accessToken}:`)) knownUserCache.delete(key)
+  for (const key of knownUserInFlight.keys()) if (key.startsWith(`${accessToken}:`)) knownUserInFlight.delete(key)
+  for (const key of umsUserUnavailableCache.keys()) if (key.startsWith(`${accessToken}:`)) umsUserUnavailableCache.delete(key)
+}
 
 export interface BackendCompanyRole extends Record<string, unknown> {
   id: string
@@ -26,10 +59,12 @@ export interface BackendCompanyRole extends Record<string, unknown> {
 }
 
 export interface BackendPermission extends Record<string, unknown> { key: string; name?: string; description?: string }
-export interface BackendRoleLevel extends Record<string, unknown> { name: string; roles: string[] }
+export interface BackendRoleLevel extends Record<string, unknown> { level?: number; name: string; roles: string[] }
 export interface BackendCompanyRoleHolder extends Record<string, unknown> { userId: string }
 export interface BackendProfile extends User {
   userId: string
+  profileStatus?: string
+  designation?: string
   attributes?: Record<string, unknown>
   [field: string]: unknown
 }
@@ -49,15 +84,17 @@ export interface BackendApiRecord extends Record<string, unknown> {
   parentId?: string | null; parentTaskId?: string | null; parentTeamId?: string | null
   assigneeUserId?: string | null; assigneeId?: string | null; assigneeName?: string
   assignee?: BackendMemberReference & { displayName?: string }
-  reporterUserId?: string; createdBy?: string; createdAt?: BackendDate; createdDate?: BackendDate
+  reporterUserId?: string; createdBy?: string; createdAt?: BackendDate; createdDate?: BackendDate; completedAt?: BackendDate
   updatedAt?: BackendDate; updatedDate?: BackendDate; dueAt?: BackendDate; dueDate?: BackendDate
+  minutes?: number; startedAt?: BackendDate; spentOn?: string; reversesEntryId?: string; billable?: boolean
   startsAt?: BackendDate; endsAt?: BackendDate; version?: number
   estimateMinutes?: number; estimate?: { minutes?: number }; fields?: Record<string, unknown>
+  points?: number | null
   reviewerUserId?: string; reviewerId?: string | null; reviewerName?: string
   reviewer?: { displayName?: string }; attachments?: BackendApiRecord[]
   commentId?: string; authorUserId?: string; authorId?: string; authorName?: string; author?: { displayName?: string }; body?: string
   userName?: string; taskTitle?: string; projectTitle?: string
-  entryId?: string; principalId?: string; principalName?: string; startedAt?: BackendDate; minutes?: number; note?: string
+  entryId?: string; principalId?: string; principalName?: string; note?: string
   roles?: BackendRoleAssignment[]; roleAssignments?: Record<string, string | string[]>
   multiple?: boolean; userIds?: string[]; teamIds?: string[]; memberIds?: string[]
   memberUserIds?: string[]; members?: BackendMemberReference[]; leadUserId?: string | null
@@ -80,8 +117,36 @@ export interface BackendWorkItem extends BackendApiRecord { id: string; title?: 
 export interface BackendProject extends BackendApiRecord { id?: string; spaceId?: string }
 /** Principal.id is internal; externalSubject is the group/team ID accepted by team routes. */
 export interface BackendGroup extends BackendApiRecord { id: string; externalSubject: string }
+export interface BackendTeamViewRecord extends BackendApiRecord { teamId: string; name: string; leadUserId?: string | null; status?: string }
 export interface BackendCreatedGroup { principalId: string; teamId: string }
+export interface BackendPrincipal extends BackendApiRecord { id: string; externalSubject: string; kind: 'USER' }
+export interface BackendTenantMembership extends BackendApiRecord { id: string; userId: string; tenantId: string; roleId?: string; status?: string; createdDate?: BackendDate }
+export interface UMSUser extends BackendApiRecord { id: string; name?: string; email?: string; status?: string; created?: boolean; createdDate?: BackendDate }
+export interface BackendAuthenticatedIdentity { userId: string; displayName?: string; email?: string }
+export interface BackendMemberPage { members: BackendProfile[]; page: number; size: number; totalElements: number; totalPages: number; last: boolean }
 export interface BackendReview extends BackendApiRecord { workItemId: string }
+export interface BackendTimeEntryPatch {
+  minutes?: number
+  spentOn?: string
+  note?: string
+  billable?: boolean
+}
+
+export interface TenderCycleTimePoint { quarter: string; projects: number; medianDays: number | null }
+export interface TenderOnTimePoint { month: string; submitted: number; onTime: number; unmeasurable: number; rate: number | null }
+export interface TenderThroughputPoint { quarter: string; closed: number; activePeople: number; perHead: number | null }
+export interface TenderReworkPoint { quarter: string; closed: number; averageRounds: number | null }
+export interface TenderWinRatePoint { quarter: string; won: number; lost: number; rate: number | null }
+export interface TenderTeamFlowPoint { teamId: string; name: string; projects: number; activeDays: number; totalDays: number; efficiency: number | null }
+export interface TenderActiveUsersPoint { month: string; active: number; onboarded: number; rate: number | null }
+export interface TenderKpiReport {
+  zone?: string; from?: string; to?: string; projects?: number; metaData?: { report?: { zone?: string } };
+  tiles: { winRate: { won: number; lost: number; rate: number | null }; onTime: { month: string; submitted: number; onTime: number; unmeasurable: number; rate: number | null }; activeUsers: { month: string; active: number; onboarded: number; rate: number | null } | null; cycleTime: { firstQuarter: string | null; firstMedianDays: number | null; latestQuarter: string | null; latestMedianDays: number | null; changePercent: number | null } };
+  cycleTime: TenderCycleTimePoint[]; onTime: TenderOnTimePoint[]; throughput: TenderThroughputPoint[]; rework: TenderReworkPoint[]; winRate: TenderWinRatePoint[]; teamFlow: TenderTeamFlowPoint[]; activeUsers: TenderActiveUsersPoint[];
+  roster: { month: string; userIds: string[] } | null;
+}
+
+export interface TenderKpiFilters { projectWorkflowId?: string; includeEscalation?: boolean; onTimeMonth?: string; rosterMonth?: string }
 export interface BackendProjectHistoryEvent extends BackendApiRecord { kind?: string; occurredAt?: BackendDate; actorUserId?: string; detail?: unknown }
 export interface BackendMappedTask extends Task { version?: number; fields?: Record<string, unknown> }
 export interface BackendMappedProject extends Project { stageId?: string; stageName?: string; backendVersion?: number }
@@ -95,6 +160,25 @@ function stableRequestKey(scope: string, value: unknown): string {
 }
 
 export type BackendSession = { accessToken: string; refreshToken?: string; tokenType?: string }
+
+export class BackendHttpError extends Error {
+  readonly status: number
+  readonly code?: string
+  constructor(message: string, status: number, code?: string) {
+    super(message)
+    this.name = 'BackendHttpError'
+    this.status = status
+    this.code = code
+  }
+}
+
+export function invalidateBackendEffectiveAccess(accessToken: string, itemId?: string): void {
+  const prefix = `${accessToken}:`
+  const target = itemId ? `${prefix}${itemId}` : null
+  for (const key of effectiveAccessCache.keys()) {
+    if (target ? key === target : key.startsWith(prefix)) effectiveAccessCache.delete(key)
+  }
+}
 
 async function request<T>(base: string, path: string, init: RequestInit = {}, clientId = false): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase()
@@ -146,7 +230,7 @@ async function request<T>(base: string, path: string, init: RequestInit = {}, cl
       if (!response.ok) {
         const code = body?.code ?? body?.msgid
         const detail = body?.detail ?? body?.msg ?? body?.message
-        throw new Error([code, detail].filter(Boolean).join(': ') || `Request failed (${response.status})`)
+        throw new BackendHttpError([code, detail].filter(Boolean).join(': ') || `Request failed (${response.status})`, response.status, typeof code === 'string' ? code : undefined)
       }
       return body as T
     }
@@ -180,6 +264,11 @@ function payload<T>(response: T | { data?: T }): T {
   return (response && typeof response === 'object' && 'data' in response ? response.data : response) as T
 }
 
+function requireUpsTenantCode(): string {
+  if (!TENANT_CODE.trim()) throw new Error('VITE_TENANT_CODE is required for UPS profile requests.')
+  return TENANT_CODE
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -202,6 +291,35 @@ function timestampFrom(value: BackendDate | undefined): Timestamp | undefined {
   if (!value) return undefined
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? undefined : Timestamp.fromDate(date)
+}
+
+export function mapBackendTimeEntry(row: BackendApiRecord, taskId: string): TimeEntry | null {
+  const id = row.id ?? row.entryId
+  const minutes = row.minutes
+  const spentOn = row.spentOn ?? row.startedAt ?? row.createdDate ?? row.createdAt
+  if (
+    typeof id !== 'string' ||
+    typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 1 || minutes > MAX_TIME_ENTRY_MINUTES ||
+    typeof spentOn !== 'string' && typeof spentOn !== 'number' ||
+    typeof row.reversesEntryId === 'string'
+  ) return null
+
+  const createdAt = timestampFrom(row.createdDate ?? row.createdAt ?? row.startedAt) ?? Timestamp.now()
+  return {
+    id,
+    taskId,
+    uid: typeof row.userId === 'string' ? row.userId : typeof row.principalId === 'string' ? row.principalId : '',
+    userName: typeof row.userName === 'string' ? row.userName : typeof row.principalName === 'string' ? row.principalName : '',
+    taskTitle: typeof row.taskTitle === 'string' ? row.taskTitle : '',
+    projectId: typeof row.projectId === 'string' ? row.projectId : '',
+    projectTitle: typeof row.projectTitle === 'string' ? row.projectTitle : '',
+    teamId: typeof row.teamId === 'string' ? row.teamId : '',
+    minutes,
+    dateKey: String(spentOn).slice(0, 10),
+    createdAt,
+    note: typeof row.note === 'string' ? row.note : '',
+    ...(typeof row.billable === 'boolean' ? { billable: row.billable } : {}),
+  }
 }
 
 function stringArray(value: unknown): string[] {
@@ -281,9 +399,11 @@ export function mapBackendWorkItem(item: BackendApiRecord, fallbackSpaceId = '')
     dueDate: timestampFrom(item.dueAt ?? item.dueDate),
     createdAt: timestampFrom(item.createdAt ?? item.createdDate) ?? Timestamp.now(),
     updatedAt: timestampFrom(item.updatedAt ?? item.updatedDate) ?? Timestamp.now(),
+    completedAt: timestampFrom(item.completedAt),
     status: mappedStatus,
     priority,
     estimateMinutes: item.estimateMinutes ?? item.estimate?.minutes,
+    points: typeof item.points === 'number' || item.points === null ? item.points : undefined,
     fields: item.fields ?? {},
     kind,
     reviewerId: item.reviewerUserId ?? item.reviewerId ?? null,
@@ -364,6 +484,17 @@ export function mapBackendGroup(group: BackendGroup): BackendMappedTeam {
   }
 }
 
+function mapBackendTeamView(team: BackendTeamViewRecord, principalId = ''): BackendMappedTeam {
+  return mapBackendGroup({
+    id: principalId,
+    externalSubject: team.teamId,
+    displayName: team.name,
+    leadUserId: team.leadUserId ?? undefined,
+    status: team.status,
+    createdAt: team.createdAt,
+  })
+}
+
 export async function sendOtp(identifier: string): Promise<void> {
   await request(UMS_URL, '/auth/send-otp', { method: 'POST', body: JSON.stringify({ identifier }) }, true)
 }
@@ -382,9 +513,111 @@ export async function getCurrentUser(accessToken: string): Promise<BackendApiRec
   return payload(await request<Record<string, unknown>>(WMS_URL, '/api/v1/me', { headers: { Authorization: `Bearer ${accessToken}` } }))
 }
 
+export async function getUMSUser(accessToken: string, userId: string): Promise<UMSUser> {
+  const key = `${accessToken}:${userId}`
+  const cached = umsUserCache.get(key)
+  if (cached && cached.expiresAt > Date.now()) return cached.user
+  const pending = umsUserInFlight.get(key)
+  if (pending) return pending
+  const requestPromise = request<unknown>(UMS_URL, `/users/${encodeURIComponent(userId)}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  }, true).then((response) => {
+    const data = payload<unknown>(response)
+    if (!isRecord(data) || typeof data.id !== 'string') throw new Error('UMS user response did not include an ID.')
+    const user: UMSUser = {
+      ...data,
+      id: data.id,
+      ...(typeof data.name === 'string' ? { name: data.name } : {}),
+      ...(typeof data.email === 'string' ? { email: data.email } : {}),
+      ...(typeof data.status === 'string' ? { status: data.status } : {}),
+      ...(typeof data.createdDate === 'string' || typeof data.createdDate === 'number' ? { createdDate: data.createdDate } : {}),
+    }
+    umsUserCache.set(key, { user, expiresAt: Date.now() + 300_000 })
+    return user
+  }).finally(() => { umsUserInFlight.delete(key) })
+  umsUserInFlight.set(key, requestPromise)
+  return requestPromise
+}
+
+async function getUMSUserIfAvailable(accessToken: string, userId: string): Promise<UMSUser | null> {
+  const key = `${accessToken}:${userId}`
+  const unavailable = umsUserUnavailableCache.get(key)
+  if (unavailable && unavailable.expiresAt > Date.now()) return null
+  try {
+    return await getUMSUser(accessToken, userId)
+  } catch (error) {
+    if (error instanceof BackendHttpError && (error.status === 403 || error.status === 404)) {
+      umsUserUnavailableCache.set(key, { expiresAt: Date.now() + 300_000 })
+      return null
+    }
+    throw error
+  }
+}
+
+export async function resolveAuthenticatedIdentity(
+  accessToken: string,
+  currentUser: BackendApiRecord,
+  fallbackEmail = '',
+): Promise<{ userId: string; email: string; displayName: string }> {
+  const rawUserId = currentUser.userId ?? currentUser.uid ?? currentUser.id
+  const userId = typeof rawUserId === 'string' ? rawUserId : ''
+  if (!userId) throw new Error('WMS current-user response did not contain a user ID.')
+  let umsUser: UMSUser | null = null
+  try {
+    umsUser = await getUMSUser(accessToken, userId)
+  } catch (error) {
+    if (!(error instanceof BackendHttpError && error.status === 404)) throw error
+  }
+  const email = umsUser?.email || currentUser.email || fallbackEmail || ''
+  const identity = umsUser ? { ...currentUser, ...umsUser } : currentUser
+  return { userId, email, displayName: getAuthenticatedDisplayName(identity, email) }
+}
+
+export async function createUMSUser(accessToken: string, input: { identifier: string; name: string }): Promise<UMSUser> {
+  const response = await request<unknown>(UMS_URL, '/users', {
+    method: 'POST', headers: { Authorization: `Bearer ${accessToken}` }, body: JSON.stringify(input),
+  }, true)
+  const data = payload<unknown>(response)
+  if (!isRecord(data) || typeof data.id !== 'string') throw new Error('UMS create-user response did not include a user ID.')
+  return { ...data, id: data.id, name: typeof data.name === 'string' ? data.name : input.name, email: typeof data.email === 'string' ? data.email : input.identifier, created: typeof data.created === 'boolean' ? data.created : undefined }
+}
+
+export async function addUMSTenantMember(accessToken: string, email: string): Promise<void> {
+  if (!UMS_TENANT_ID) throw new Error('VITE_TENANT_ID is required to add a user to the tenant.')
+  try {
+    await request<unknown>(UMS_URL, `/tenants/${encodeURIComponent(UMS_TENANT_ID)}/members`, {
+      method: 'POST', headers: { Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ identifier: email, roleName: 'USER' }),
+    }, true)
+  } catch (error) {
+    if (error instanceof BackendHttpError && error.status === 409 && /already|duplicate|exists/i.test(error.message)) {
+      invalidateBackendMemberDirectory(accessToken)
+      return
+    }
+    throw error
+  }
+  invalidateBackendMemberDirectory(accessToken)
+}
+
+export async function updateUMSUserName(accessToken: string, userId: string, name: string): Promise<UMSUser> {
+  const response = await request<unknown>(UMS_URL, `/users/${encodeURIComponent(userId)}`, {
+    method: 'PUT', headers: { Authorization: `Bearer ${accessToken}` }, body: JSON.stringify({ name }),
+  }, true)
+  const data = payload<unknown>(response)
+  umsUserCache.delete(`${accessToken}:${userId}`)
+  invalidateBackendMemberDirectory(accessToken)
+  if (!isRecord(data)) return { id: userId, name }
+  return { ...data, id: typeof data.id === 'string' ? data.id : userId, name: typeof data.name === 'string' ? data.name : name }
+}
+
 export async function getEffectiveAccess(accessToken: string, itemId?: string): Promise<Record<string, unknown>> {
+  const key = `${accessToken}:${itemId ?? 'global'}`
+  const cached = effectiveAccessCache.get(key)
+  if (cached && cached.expiresAt > Date.now()) return cached.access
   const query = itemId ? `?itemId=${encodeURIComponent(itemId)}` : ''
-  return payload(await request<Record<string, unknown>>(WMS_URL, `/api/v1/me/effective-access${query}`, { headers: { Authorization: `Bearer ${accessToken}` } }))
+  const access = payload(await request<Record<string, unknown>>(WMS_URL, `/api/v1/me/effective-access${query}`, { headers: { Authorization: `Bearer ${accessToken}` } }))
+  effectiveAccessCache.set(key, { access, expiresAt: Date.now() + 10_000 })
+  return access
 }
 
 export async function listBackendPermissions(accessToken: string): Promise<BackendPermission[]> {
@@ -400,21 +633,27 @@ export async function listBackendCompanyRoles(accessToken: string, heldBy?: stri
   return asRecordArray(rows).filter((row): row is BackendCompanyRole => typeof row.id === 'string' && typeof row.name === 'string')
 }
 
-export async function createBackendCompanyRole(accessToken: string, role: { key?: string; name: string; description?: string; permissions: string[]; everyone?: boolean; allPermissions?: boolean }, idempotencyKey?: string): Promise<BackendCompanyRole> {
-  const requestKey = idempotencyKey ?? stableRequestKey('company-role-create', role)
-  return payload(await request<BackendCompanyRole>(WMS_URL, '/api/v1/company-roles', { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Idempotency-Key': requestKey }, body: JSON.stringify(role) }))
+export async function createBackendCompanyRole(accessToken: string, role: { key?: string; name: string; description?: string; permissions?: string[]; everyone?: boolean; allPermissions?: boolean }, idempotencyKey: string = crypto.randomUUID()): Promise<BackendCompanyRole> {
+  const result = payload(await request<BackendCompanyRole>(WMS_URL, '/api/v1/company-roles', { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(role) }))
+  invalidateBackendEffectiveAccess(accessToken)
+  return result
 }
 
 export async function patchBackendCompanyRole(accessToken: string, roleId: string, version: number, patch: { name: string; description?: string; everyone?: boolean; allPermissions?: boolean }): Promise<BackendCompanyRole> {
-  return payload(await request<BackendCompanyRole>(WMS_URL, `/api/v1/company-roles/${encodeURIComponent(roleId)}`, { method: 'PATCH', headers: { Authorization: `Bearer ${accessToken}`, 'If-Match': `"${version}"` }, body: JSON.stringify(patch) }))
+  const result = payload(await request<BackendCompanyRole>(WMS_URL, `/api/v1/company-roles/${encodeURIComponent(roleId)}`, { method: 'PATCH', headers: { Authorization: `Bearer ${accessToken}`, 'If-Match': `"${version}"` }, body: JSON.stringify(patch) }))
+  invalidateBackendEffectiveAccess(accessToken)
+  return result
 }
 
 export async function setBackendCompanyRolePermissions(accessToken: string, roleId: string, version: number, permissions: string[]): Promise<BackendCompanyRole> {
-  return payload(await request<BackendCompanyRole>(WMS_URL, `/api/v1/company-roles/${encodeURIComponent(roleId)}/permissions`, { method: 'PUT', headers: { Authorization: `Bearer ${accessToken}`, 'If-Match': `"${version}"` }, body: JSON.stringify({ permissions }) }))
+  const result = payload(await request<BackendCompanyRole>(WMS_URL, `/api/v1/company-roles/${encodeURIComponent(roleId)}/permissions`, { method: 'PUT', headers: { Authorization: `Bearer ${accessToken}`, 'If-Match': `"${version}"` }, body: JSON.stringify({ permissions }) }))
+  invalidateBackendEffectiveAccess(accessToken)
+  return result
 }
 
 export async function retireBackendCompanyRole(accessToken: string, roleId: string): Promise<void> {
   await request<unknown>(WMS_URL, `/api/v1/company-roles/${encodeURIComponent(roleId)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${accessToken}` } })
+  invalidateBackendEffectiveAccess(accessToken)
 }
 
 export async function listBackendCompanyRoleHolders(accessToken: string, roleId: string): Promise<BackendCompanyRoleHolder[]> {
@@ -425,6 +664,81 @@ export async function listBackendCompanyRoleHolders(accessToken: string, roleId:
 
 export async function setBackendCompanyRoleHolder(accessToken: string, roleId: string, userId: string, add: boolean): Promise<void> {
   await request<unknown>(WMS_URL, `/api/v1/company-roles/${encodeURIComponent(roleId)}/holders/${encodeURIComponent(userId)}`, { method: add ? 'PUT' : 'DELETE', headers: { Authorization: `Bearer ${accessToken}` } })
+  invalidateBackendEffectiveAccess(accessToken)
+}
+
+export class BackendRoleAssignmentError extends Error {
+  readonly phase: 'assign' | 'remove'
+  readonly originalError: unknown
+
+  constructor(phase: 'assign' | 'remove', originalError: unknown) {
+    super(phase === 'remove'
+      ? 'The new role was assigned, but an old role could not be removed.'
+      : 'The new role could not be assigned; existing roles were kept.')
+    this.name = 'BackendRoleAssignmentError'
+    this.phase = phase
+    this.originalError = originalError
+  }
+}
+
+/** Applies an explicit role selection without assigning/removing the automatic everyone role. */
+export async function replaceBackendMemberRoles(
+  accessToken: string,
+  userId: string,
+  selectedRoleIds: string[],
+  availableRoles: BackendCompanyRole[],
+): Promise<BackendCompanyRole[]> {
+  const selected = [...new Set(selectedRoleIds)]
+  const roleFor = (id: string) => availableRoles.find((role) => !role.everyone && (role.id === id || role.key === id))
+  const desired = selected.map((id) => {
+    const role = roleFor(id)
+    if (!role) throw new Error('A selected role is no longer available in WMS. Reload and try again.')
+    return role
+  })
+  const current = (await listBackendCompanyRoles(accessToken, userId)).filter((role) =>
+    !role.everyone && availableRoles.some((known) => known.id === role.id),
+  )
+  const currentIds = new Set(current.map((role) => role.id))
+  const desiredIds = new Set(desired.map((role) => role.id))
+
+  try {
+    for (const role of desired) {
+      if (!currentIds.has(role.id)) await setBackendCompanyRoleHolder(accessToken, role.id, userId, true)
+    }
+  } catch (error) {
+    throw new BackendRoleAssignmentError('assign', error)
+  }
+  try {
+    for (const role of current) {
+      if (!desiredIds.has(role.id)) await setBackendCompanyRoleHolder(accessToken, role.id, userId, false)
+    }
+  } catch (error) {
+    throw new BackendRoleAssignmentError('remove', error)
+  }
+  return listBackendCompanyRoles(accessToken, userId)
+}
+
+export function formatBackendRoleError(error: unknown): string {
+  const original = error instanceof BackendRoleAssignmentError ? error.originalError : error
+  const detail = !(original instanceof BackendHttpError)
+    ? original instanceof Error ? original.message : 'The WMS role operation failed.'
+    : (() => {
+  switch (original.code) {
+    case 'PERMISSION_DENIED': return 'You cannot assign this role because you lack permission or do not hold all of its rights.'
+    case 'COMPANY_ROLES_NEED_AN_ADMIN': return 'At least one person must keep an all-permissions administrator role.'
+    case 'ROLE_IN_USE': return 'This role is still assigned. Remove it from its holders before retiring it.'
+    case 'ROLE_NAME_ALREADY_EXISTS': return 'A role with this name already exists.'
+    case 'COMPANY_ROLE_EVERYONE_TAKEN': return 'Another role is already the automatic everyone role.'
+    case 'COMPANY_ROLE_INVALID': return 'The role configuration is invalid; an everyone role cannot have every permission.'
+    case 'COMPANY_ROLE_HOLDER_NOT_A_PERSON': return 'Company roles can only be assigned to a person, not a team.'
+    case 'ROLE_PERMISSION_UNKNOWN': return 'The role contains a permission key that is not in the WMS permission catalogue.'
+    default:
+      if (original.status === 412 || original.status === 428) return 'The role changed or its version is missing. Reload the role and try again.'
+      return original.message
+  }
+    })()
+  if (error instanceof BackendRoleAssignmentError) return `${error.message} ${detail}`
+  return detail
 }
 
 export async function setBackendRoleLevels(accessToken: string, levels: Array<{ name: string; roles: string[] }>): Promise<void> {
@@ -456,6 +770,98 @@ async function listGroupMembers(accessToken: string, teamId: string): Promise<st
     if (!page.hasMore) cursor = null
   } while (cursor)
   return ids.filter(Boolean)
+}
+
+export async function listBackendTeamMembers(accessToken: string, teamId: string): Promise<string[]> {
+  const ids: string[] = []
+  let cursor: string | null = null
+  do {
+    const query = new URLSearchParams({ limit: '50' })
+    if (cursor) query.set('cursor', cursor)
+    const response = await request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, `/api/v1/teams/${encodeURIComponent(teamId)}/members?${query}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    })
+    const data = payload(response)
+    ids.push(...recordsFrom(data, 'items', 'members').flatMap((member) => typeof member.userId === 'string' ? [member.userId] : []))
+    const page: BackendPage = !Array.isArray(response)
+      ? response.metaData?.page ?? (isRecord(data) && isRecord(data.page) ? data.page : undefined) ?? {}
+      : {}
+    cursor = page.hasMore ? page.nextCursor ?? null : null
+  } while (cursor)
+  return [...new Set(ids)]
+}
+
+async function listBackendGroupPrincipalIds(accessToken: string): Promise<Map<string, string>> {
+  const principals = new Map<string, string>()
+  let cursor: string | null = null
+  let more = true
+  while (more) {
+    const query = new URLSearchParams({ kind: 'GROUP', limit: '200' })
+    if (cursor) query.set('cursor', cursor)
+    const response = await request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, `/api/v1/principals?${query}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    })
+    const data = payload(response)
+    for (const row of recordsFrom(data, 'items', 'principals')) {
+      if (typeof row.id === 'string' && typeof row.externalSubject === 'string') principals.set(row.externalSubject, row.id)
+    }
+    const page: BackendPage = !Array.isArray(response)
+      ? response.metaData?.page ?? (isRecord(data) && isRecord(data.page) ? data.page : undefined) ?? {}
+      : {}
+    cursor = page.nextCursor ?? null
+    more = Boolean(page.hasMore && cursor)
+  }
+  return principals
+}
+
+/** Readable by team_view or role_assign. Principal IDs are fetched only for managers that need rename operations. */
+export async function listBackendTeams(accessToken: string, options: { includePrincipalIds?: boolean } = {}): Promise<BackendMappedTeam[]> {
+  const rows: BackendTeamViewRecord[] = []
+  let cursor: string | null = null
+  let more = true
+  while (more) {
+    const query = new URLSearchParams({ limit: '50' })
+    if (cursor) query.set('cursor', cursor)
+    const response = await request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, `/api/v1/teams?${query}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    })
+    const data = payload(response)
+    rows.push(...recordsFrom(data, 'items', 'teams').filter((row): row is BackendTeamViewRecord =>
+      typeof row.teamId === 'string' && typeof row.name === 'string',
+    ))
+    const page: BackendPage = !Array.isArray(response)
+      ? response.metaData?.page ?? (isRecord(data) && isRecord(data.page) ? data.page : undefined) ?? {}
+      : {}
+    cursor = page.nextCursor ?? null
+    more = Boolean(page.hasMore && cursor)
+  }
+
+  const [principalIds, treeRows, roleRows] = options.includePrincipalIds
+    ? await Promise.all([
+      listBackendGroupPrincipalIds(accessToken),
+      request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, '/api/v1/team-tree', { headers: { Authorization: `Bearer ${accessToken}` } })
+        .then((response) => recordsFrom(payload(response), 'items')),
+      request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, '/api/v1/team-roles', { headers: { Authorization: `Bearer ${accessToken}` } })
+        .then((response) => recordsFrom(payload(response), 'items')),
+    ])
+    : [new Map<string, string>(), [], []]
+  const parentByTeamId = new Map<string, string | null>()
+  for (const row of treeRows) {
+    if (typeof row.teamId === 'string') parentByTeamId.set(row.teamId, typeof row.parentTeamId === 'string' ? row.parentTeamId : null)
+  }
+  return mapWithConcurrency(rows, MAX_PARALLEL_GROUP_MEMBER_REQUESTS, async (row) => {
+    const role = roleRows.find((candidate) => Array.isArray(candidate.teamIds) && candidate.teamIds.includes(row.teamId))
+    const team = mapBackendTeamView(row, principalIds.get(row.teamId) ?? '')
+    const memberIds = await listBackendTeamMembers(accessToken, team.id)
+    return {
+      ...team,
+      memberIds: Array.from(new Set([...team.memberIds, ...memberIds])),
+      ...(options.includePrincipalIds ? {
+        parentTeamId: parentByTeamId.get(row.teamId) ?? null,
+        backendTeamRoleId: typeof role?.id === 'string' ? role.id : null,
+      } : {}),
+    }
+  })
 }
 
 export async function listBackendGroups(accessToken: string): Promise<BackendMappedTeam[]> {
@@ -509,9 +915,367 @@ export async function setBackendGroupMember(accessToken: string, teamId: string,
   window.dispatchEvent(new Event('backend-teams-changed'))
 }
 
-export async function patchBackendGroup(accessToken: string, principalId: string, update: { displayName?: string; status?: 'ACTIVE' | 'SUSPENDED' | 'DELETED' }): Promise<void> {
+export async function patchBackendPrincipal(accessToken: string, principalId: string, update: { displayName?: string; email?: string; status?: 'ACTIVE' | 'SUSPENDED' | 'DELETED' }): Promise<void> {
   await request<unknown>(WMS_URL, `/api/v1/principals/${encodeURIComponent(principalId)}`, { method: 'PATCH', headers: { Authorization: `Bearer ${accessToken}`, 'Idempotency-Key': stableRequestKey(`principal:${principalId}`, update) }, body: JSON.stringify(update) })
+}
+
+export async function patchBackendGroup(accessToken: string, principalId: string, update: { displayName?: string; email?: string; status?: 'ACTIVE' | 'SUSPENDED' | 'DELETED' }): Promise<void> {
+  await patchBackendPrincipal(accessToken, principalId, update)
   window.dispatchEvent(new Event('backend-teams-changed'))
+}
+
+export async function resolveBackendPrincipal(accessToken: string, member: { externalSubject: string; displayName?: string; email?: string }): Promise<{ id: string; created: boolean }> {
+  const response = await request<unknown>(WMS_URL, '/api/v1/principals:resolve', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({
+      externalSubject: member.externalSubject,
+      ...(member.displayName ? { displayName: member.displayName } : {}),
+      ...(member.email ? { email: member.email } : {}),
+    }),
+  })
+  const result = payload<unknown>(response)
+  if (!isRecord(result) || typeof result.id !== 'string') throw new Error('WMS principal resolution response did not include an ID.')
+  return { id: result.id, created: result.created === true }
+}
+
+async function listBackendUserPrincipals(accessToken: string): Promise<BackendPrincipal[]> {
+  const cached = principalDirectoryCache.get(accessToken)
+  if (cached && cached.expiresAt > Date.now()) return cached.principals
+  const pendingExisting = principalDirectoryInFlight.get(accessToken)
+  if (pendingExisting) return pendingExisting
+  const pending = (async () => {
+    const principals: BackendPrincipal[] = []
+    let cursor: string | null = null
+    let more = true
+    while (more) {
+      const query = new URLSearchParams({ kind: 'USER', limit: '200' })
+      if (cursor) query.set('cursor', cursor)
+      const response = await request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, `/api/v1/principals?${query}`, { headers: { Authorization: `Bearer ${accessToken}` } })
+      const data = payload(response)
+      principals.push(...recordsFrom(data, 'items', 'principals').filter((row): row is BackendPrincipal => row.kind === 'USER' && typeof row.id === 'string' && typeof row.externalSubject === 'string'))
+      const page = !Array.isArray(response) ? response.metaData?.page ?? (isRecord(data) && isRecord(data.page) ? data.page : undefined) ?? {} : {}
+      cursor = typeof page.nextCursor === 'string' ? page.nextCursor : null
+      more = typeof page.hasMore === 'boolean' ? page.hasMore : Boolean(cursor)
+      if (!cursor) more = false
+    }
+    principalDirectoryCache.set(accessToken, { principals, expiresAt: Date.now() + 15_000 })
+    return principals
+  })().finally(() => { principalDirectoryInFlight.delete(accessToken) })
+  principalDirectoryInFlight.set(accessToken, pending)
+  return pending
+}
+
+export async function getBackendUserPrincipalByUserId(accessToken: string, userId: string): Promise<BackendPrincipal | null> {
+  const principals = await listBackendUserPrincipals(accessToken)
+  return principals.find((principal) => principal.externalSubject === userId) ?? null
+}
+
+async function listBackendTenantMemberships(accessToken: string): Promise<BackendTenantMembership[]> {
+  if (!UMS_TENANT_ID) throw new Error('VITE_TENANT_ID is required to load tenant members.')
+  const cached = tenantMembershipCache.get(accessToken)
+  if (cached && cached.expiresAt > Date.now()) return cached.memberships
+  const pendingExisting = tenantMembershipInFlight.get(accessToken)
+  if (pendingExisting) return pendingExisting
+  const pending = request<unknown>(UMS_URL, `/tenants/${encodeURIComponent(UMS_TENANT_ID)}/members`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  }, true).then((response) => {
+    const data = payload<unknown>(response)
+    const memberships = recordsFrom(data, 'items', 'members', 'content')
+      .filter((row): row is BackendTenantMembership => typeof row.id === 'string' && typeof row.userId === 'string' && row.tenantId === UMS_TENANT_ID)
+      .map((row) => ({
+        ...row,
+        id: row.id,
+        userId: row.userId,
+        tenantId: row.tenantId,
+        ...(typeof row.roleId === 'string' ? { roleId: row.roleId } : {}),
+        ...(typeof row.status === 'string' ? { status: row.status } : {}),
+        ...(typeof row.createdDate === 'string' || typeof row.createdDate === 'number' ? { createdDate: row.createdDate } : {}),
+      }))
+    tenantMembershipCache.set(accessToken, { memberships, expiresAt: Date.now() + 15_000 })
+    return memberships
+  }).finally(() => { tenantMembershipInFlight.delete(accessToken) })
+  tenantMembershipInFlight.set(accessToken, pending)
+  return pending
+}
+
+async function listProfilesForPrincipals(accessToken: string, userIds: string[]): Promise<BackendProfile[]> {
+  if (!userIds.length) return []
+  const cacheKey = accessToken
+  const cached = principalProfilesCache.get(cacheKey)
+  if (cached && cached.expiresAt > Date.now()) return cached.profiles
+  const pendingExisting = principalProfilesInFlight.get(cacheKey)
+  if (pendingExisting) return pendingExisting
+  const pending = (async () => {
+    const profiles: BackendProfile[] = []
+    for (let page = 0; ; page += 1) {
+      const query = new URLSearchParams({ page: String(page), size: '20' })
+      const response = await request<unknown>(UPS_URL, `/api/v1/profiles/search?${query}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, x_tenant_code: requireUpsTenantCode() },
+        body: JSON.stringify({ eventId: EVENT_ID, userIds }),
+      })
+      const data = payload<unknown>(response)
+      const pageProfiles = extractBackendProfiles(data)
+      profiles.push(...pageProfiles)
+      const last = isRecord(data) && typeof data.last === 'boolean' ? data.last : pageProfiles.length < 20
+      if (last) break
+    }
+    principalProfilesCache.set(cacheKey, { profiles, expiresAt: Date.now() + 15_000 })
+    return profiles
+  })().finally(() => { principalProfilesInFlight.delete(cacheKey) })
+  principalProfilesInFlight.set(cacheKey, pending)
+  return pending
+}
+
+/** Resolve the supplied identities only; this never enumerates WMS principals or tenant members. */
+export async function getBackendUsersByIds(accessToken: string, userIds: string[]): Promise<BackendProfile[]> {
+  const ids = [...new Set(userIds.filter((id) => id.trim()))]
+  if (!ids.length) return []
+  if (!EVENT_ID) throw new Error('VITE_EVENT_ID is required to load profiles.')
+  const cacheKey = `${accessToken}:${JSON.stringify(ids.slice().sort())}`
+  const cached = knownUserCache.get(cacheKey)
+  if (cached && cached.expiresAt > Date.now()) return cached.users
+  const pendingExisting = knownUserInFlight.get(cacheKey)
+  if (pendingExisting) return pendingExisting
+
+  const pending = (async () => {
+    const profiles: BackendProfile[] = []
+    try {
+      for (let page = 0; ; page += 1) {
+        const query = new URLSearchParams({ page: String(page), size: '20' })
+        const response = await request<unknown>(UPS_URL, `/api/v1/profiles/search?${query}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, x_tenant_code: requireUpsTenantCode() },
+          body: JSON.stringify({ eventId: EVENT_ID, userIds: ids }),
+        })
+        const data = payload<unknown>(response)
+        profiles.push(...extractBackendProfiles(data).filter((profile) => ids.includes(profile.userId)))
+        const last = isRecord(data) && typeof data.last === 'boolean' ? data.last : profiles.length < 20
+        if (last) break
+      }
+    } catch (error) {
+      if (!(error instanceof BackendHttpError && (error.status === 403 || error.status === 404))) throw error
+    }
+
+    const byUserId = new Map(profiles.map((profile) => [profile.userId, profile]))
+    const missingIds = ids.filter((id) => {
+      const profile = byUserId.get(id)
+      return !profile || identityNameMissing(profile) || !profile.email.trim()
+    })
+    const identities = await mapWithConcurrency(missingIds, 4, async (id) => ({ id, user: await getUMSUserIfAvailable(accessToken, id) }))
+    for (const { id, user } of identities) {
+      const profile = byUserId.get(id)
+      if (profile) {
+        if (user) byUserId.set(id, {
+          ...profile,
+          displayName: identityNameMissing(profile) && user.name?.trim() ? user.name.trim() : profile.displayName,
+          email: profile.email.trim() || user.email?.trim() || '',
+          ...(user.status && user.status.toUpperCase() !== 'ACTIVE' ? { status: 'deactivated' } : {}),
+        })
+      } else if (user) {
+        byUserId.set(id, {
+          uid: id,
+          userId: id,
+          displayName: user.name?.trim() || user.email?.trim() || 'User',
+          email: user.email?.trim() || '',
+          globalRole: 'user',
+          teamIds: [],
+          roleIds: [],
+          status: user.status && user.status.toUpperCase() !== 'ACTIVE' ? 'deactivated' : 'active',
+          createdAt: timestampFrom(user.createdDate) ?? Timestamp.now(),
+        })
+      }
+    }
+    return ids.flatMap((id) => {
+      const identity = byUserId.get(id)
+      return identity ? [identity] : []
+    })
+  })().then((users) => {
+    knownUserCache.set(cacheKey, { users, expiresAt: Date.now() + 30_000 })
+    return users
+  }).finally(() => { knownUserInFlight.delete(cacheKey) })
+  knownUserInFlight.set(cacheKey, pending)
+  return pending
+}
+
+function mapBackendUserPrincipal(principal: BackendPrincipal, profile?: BackendProfile, membership?: BackendTenantMembership): BackendProfile {
+  const principalStatus = typeof principal.status === 'string' ? principal.status : 'ACTIVE'
+  const membershipStatus = membership?.status?.toUpperCase()
+  const tenantInactive = Boolean(membership && membershipStatus !== 'ACTIVE')
+  const principalInactive = principalStatus !== 'ACTIVE'
+  if (profile) return {
+    ...profile,
+    backendPrincipalId: principal.id,
+    backendStatus: principalStatus,
+    ...(membership ? { tenantMembershipId: membership.id, tenantMembershipRoleId: membership.roleId, tenantMembershipStatus: membership.status } : {}),
+    ...(principalInactive || tenantInactive ? { status: 'deactivated' } : {}),
+  }
+  const principalName = typeof principal.displayName === 'string' ? principal.displayName.trim() : ''
+  return {
+    uid: principal.externalSubject,
+    userId: principal.externalSubject,
+    backendPrincipalId: principal.id,
+    email: typeof principal.email === 'string' ? principal.email : '',
+    displayName: principalName && principalName !== principal.externalSubject && !/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(principalName)
+      ? principalName
+      : typeof principal.email === 'string' && principal.email ? principal.email : 'User',
+    globalRole: 'user',
+    teamIds: stringArray(principal.teamIds),
+    roleIds: [],
+    ...(membership ? { tenantMembershipId: membership.id, tenantMembershipRoleId: membership.roleId, tenantMembershipStatus: membership.status } : {}),
+    status: principalInactive || tenantInactive ? 'deactivated' : 'active',
+    backendStatus: principalStatus,
+    createdAt: timestampFrom(principal.createdAt ?? membership?.createdDate) ?? Timestamp.now(),
+  }
+}
+
+function mergeBackendMembers(profiles: BackendProfile[], principals: BackendPrincipal[], linkedProfiles: BackendProfile[], memberships: BackendTenantMembership[], userIds?: string[], authenticatedUser?: BackendAuthenticatedIdentity, includeTenantOnly = true): BackendProfile[] {
+  const allowedIds = userIds ? new Set(userIds) : null
+  const profileByUserId = new Map(linkedProfiles.map((profile) => [profile.userId, profile]))
+  const membershipByUserId = new Map(memberships.map((membership) => [membership.userId, membership]))
+  for (const profile of profiles) profileByUserId.set(profile.userId, profile)
+  const result = new Map<string, BackendProfile>()
+  for (const profile of profiles) {
+    const principal = principals.find((item) => item.externalSubject === profile.userId)
+    const membership = membershipByUserId.get(profile.userId)
+    result.set(profile.userId, principal
+      ? mapBackendUserPrincipal(principal, profile, membership)
+      : membership
+        ? { ...profile, tenantMembershipId: membership.id, tenantMembershipRoleId: membership.roleId, tenantMembershipStatus: membership.status, ...(membership.status?.toUpperCase() !== 'ACTIVE' ? { status: 'deactivated' } : {}) }
+        : profile)
+  }
+  for (const principal of principals) {
+    if (allowedIds && !allowedIds.has(principal.externalSubject)) continue
+    const linkedProfile = profileByUserId.get(principal.externalSubject)
+    const existing = result.get(principal.externalSubject)
+    if (existing) {
+      result.set(principal.externalSubject, mapBackendUserPrincipal(principal, existing, membershipByUserId.get(principal.externalSubject)))
+      continue
+    }
+    if (linkedProfile) continue
+    const membership = membershipByUserId.get(principal.externalSubject)
+    const explicitlyRequested = allowedIds?.has(principal.externalSubject) ?? false
+    const isAuthenticatedUser = principal.externalSubject === authenticatedUser?.userId
+    if ((!membership && !explicitlyRequested && !isAuthenticatedUser) ||
+      (Boolean(membership) && !includeTenantOnly && !explicitlyRequested && !isAuthenticatedUser)) continue
+    const member = mapBackendUserPrincipal(principal, undefined, membership)
+    result.set(member.userId, member)
+  }
+  if (authenticatedUser?.userId && (!allowedIds || allowedIds.has(authenticatedUser.userId)) && !result.has(authenticatedUser.userId)) {
+    const principal = principals.find((item) => item.externalSubject === authenticatedUser.userId)
+    const membership = membershipByUserId.get(authenticatedUser.userId)
+    const authenticatedProfile = profileByUserId.get(authenticatedUser.userId)
+    if (authenticatedProfile) {
+      result.set(authenticatedUser.userId, principal ? mapBackendUserPrincipal(principal, authenticatedProfile, membership) : authenticatedProfile)
+    } else if (principal && membership) {
+      result.set(authenticatedUser.userId, mapBackendUserPrincipal(principal, undefined, membership))
+    } else {
+      const member: BackendProfile = {
+        uid: authenticatedUser.userId,
+        userId: authenticatedUser.userId,
+        ...(principal ? { backendPrincipalId: principal.id, backendStatus: typeof principal.status === 'string' ? principal.status : undefined } : {}),
+        email: authenticatedUser.email ?? '',
+        displayName: authenticatedUser.displayName && authenticatedUser.displayName !== authenticatedUser.userId && !/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(authenticatedUser.displayName)
+          ? authenticatedUser.displayName
+          : authenticatedUser.email || 'User',
+        globalRole: 'user',
+        teamIds: [],
+        roleIds: [],
+        status: principal?.status === 'SUSPENDED' || principal?.status === 'DELETED' ? 'deactivated' : 'active',
+        createdAt: timestampFrom(principal?.createdAt) ?? Timestamp.now(),
+      }
+      result.set(member.userId, member)
+    }
+  }
+  return [...result.values()]
+}
+
+function identityNameMissing(member: BackendProfile): boolean {
+  const name = member.displayName.trim().toLowerCase()
+  const email = member.email.trim().toLowerCase()
+  return !name || name === 'user' || name === member.userId.toLowerCase() ||
+    /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(name) || name === email ||
+    Boolean(email && name === email.split('@')[0])
+}
+
+async function enrichBackendMemberIdentities(accessToken: string, members: BackendProfile[]): Promise<BackendProfile[]> {
+  return mapWithConcurrency(members, 4, async (member) => {
+    if (!identityNameMissing(member) && member.email.trim()) return member
+    try {
+      const identity = await getUMSUser(accessToken, member.userId)
+      return {
+        ...member,
+        ...((identityNameMissing(member) || !member.email.trim()) && identity.name?.trim() ? { displayName: identity.name.trim() } : {}),
+        ...(!member.email.trim() && identity.email?.trim() ? { email: identity.email.trim() } : {}),
+        ...(!member.createdAt && identity.createdDate ? { createdAt: timestampFrom(identity.createdDate) } : {}),
+      }
+    } catch (error) {
+      if (error instanceof BackendHttpError && error.status === 404) return member
+      throw error
+    }
+  })
+}
+
+async function mergeBackendMemberDirectory(accessToken: string, profiles: BackendProfile[], searchQuery = '', userIds?: string[], authenticatedUser?: BackendAuthenticatedIdentity): Promise<BackendProfile[]> {
+  const [principals, memberships] = await Promise.all([listBackendUserPrincipals(accessToken), listBackendTenantMemberships(accessToken)])
+  const ids = principals.map((principal) => principal.externalSubject)
+  const linkedProfiles = await listProfilesForPrincipals(accessToken, ids)
+  const merged = await enrichBackendMemberIdentities(accessToken, mergeBackendMembers(profiles, principals, linkedProfiles, memberships, userIds, authenticatedUser))
+  const query = searchQuery.trim().toLowerCase()
+  return query ? merged.filter((member) => `${member.displayName} ${member.email}`.toLowerCase().includes(query)) : merged
+}
+
+export async function listBackendMembers(accessToken: string, options: { page?: number; size?: number; searchQuery?: string; authenticatedUser?: BackendAuthenticatedIdentity } = {}): Promise<BackendMemberPage> {
+  if (!EVENT_ID) throw new Error('VITE_EVENT_ID is required to load profiles.')
+  const pageNumber = Math.max(0, options.page ?? 0)
+  const size = Math.max(1, options.size ?? 20)
+  const searchQuery = options.searchQuery?.trim() ?? ''
+  const cacheKey = `${accessToken}:${pageNumber}:${size}:${searchQuery}:${options.authenticatedUser?.userId ?? ''}`
+  const cached = memberDirectoryCache.get(cacheKey)
+  if (cached && cached.expiresAt > Date.now()) return cached.page
+  const pendingExisting = memberDirectoryInFlight.get(cacheKey)
+  if (pendingExisting) return pendingExisting
+  const pending = (async () => {
+    const query = new URLSearchParams({ page: String(pageNumber), size: String(size) })
+    const response = await request<unknown>(UPS_URL, `/api/v1/profiles/search?${query}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, x_tenant_code: requireUpsTenantCode() },
+      body: JSON.stringify({ eventId: EVENT_ID, ...(searchQuery ? { searchQuery } : {}) }),
+    })
+    const data = payload<unknown>(response)
+    const profiles = extractBackendProfiles(data)
+    const envelope = isRecord(data) ? data : {}
+    const [principals, memberships] = await Promise.all([listBackendUserPrincipals(accessToken), listBackendTenantMemberships(accessToken)])
+    const linkedProfiles = await listProfilesForPrincipals(accessToken, principals.map((principal) => principal.externalSubject))
+    const merged = await enrichBackendMemberIdentities(accessToken, mergeBackendMembers(
+      profiles,
+      principals,
+      linkedProfiles,
+      memberships,
+      undefined,
+      options.authenticatedUser,
+      true,
+    ))
+    const matches = (member: BackendProfile) => !searchQuery || `${member.displayName} ${member.email}`.toLowerCase().includes(searchQuery)
+    const tenantOnlyMembers = merged.filter((member) => Boolean(member.tenantMembershipId) && !member.profileId && member.userId !== options.authenticatedUser?.userId && matches(member))
+    const authenticatedRow = options.authenticatedUser?.userId
+      ? merged.find((member) => member.userId === options.authenticatedUser?.userId && !profiles.some((profile) => profile.userId === member.userId) && matches(member))
+      : undefined
+    const profilePageMembers = merged.filter((member) => profiles.some((profile) => profile.userId === member.userId))
+    const pageMembers = pageNumber === 0 ? [...profilePageMembers, ...tenantOnlyMembers, ...(authenticatedRow ? [authenticatedRow] : [])] : profilePageMembers
+    const authenticatedExtraCount = authenticatedRow && !linkedProfiles.some((profile) => profile.userId === authenticatedRow.userId) ? 1 : 0
+    const responsePage = typeof envelope.page === 'number' ? envelope.page : pageNumber
+    const responseSize = typeof envelope.size === 'number' ? envelope.size : size
+    const totalElements = (typeof envelope.totalElements === 'number' ? envelope.totalElements : profiles.length) + tenantOnlyMembers.length + authenticatedExtraCount
+    const totalPages = Math.max(1, typeof envelope.totalPages === 'number' ? envelope.totalPages : Math.ceil((typeof envelope.totalElements === 'number' ? envelope.totalElements : profiles.length) / responseSize))
+    const last = typeof envelope.last === 'boolean' ? envelope.last : responsePage >= totalPages - 1
+    const page = { members: pageMembers, page: responsePage, size: responseSize, totalElements, totalPages, last }
+    memberDirectoryCache.set(cacheKey, { page, expiresAt: Date.now() + 15_000 })
+    return page
+  })().finally(() => { memberDirectoryInFlight.delete(cacheKey) })
+  memberDirectoryInFlight.set(cacheKey, pending)
+  return pending
 }
 
 export async function setBackendTeamParent(accessToken: string, teamId: string, parentTeamId: string | null): Promise<void> {
@@ -540,6 +1304,9 @@ export function mapBackendProfile(profile: BackendApiRecord): BackendProfile | n
   return {
     ...profile,
     userId,
+    profileId: typeof profile.id === 'string' ? profile.id : undefined,
+    designation: typeof attributes.designation === 'string' ? attributes.designation : undefined,
+    profileStatus: typeof profile.status === 'string' ? profile.status : undefined,
     uid: userId,
     email,
     displayName: String(displayName),
@@ -561,6 +1328,23 @@ export function getBackendProfileName(profile: { attributes?: Record<string, unk
   return typeof name === 'string' ? name.trim() : ''
 }
 
+/** Prefer a genuine authenticated name; a login identifier/email is only a fallback. */
+export function getAuthenticatedDisplayName(identity: BackendApiRecord, email: string, profileName = ''): string {
+  const firstLast = [identity.firstName, identity.lastName]
+    .filter((part): part is string => typeof part === 'string' && Boolean(part.trim()))
+    .join(' ')
+  const emailLower = email.trim().toLowerCase()
+  const localPart = emailLower.split('@')[0]
+  const name = [identity.name, identity.fullName, firstLast, identity.displayName, identity.username, identity.userName]
+    .find((value): value is string => {
+      if (typeof value !== 'string' || !value.trim()) return false
+      const normalized = value.trim().toLowerCase()
+      const userId = typeof identity.userId === 'string' ? identity.userId.toLowerCase() : typeof identity.id === 'string' ? identity.id.toLowerCase() : ''
+      return normalized !== emailLower && normalized !== localPart && normalized !== userId && !/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(normalized) && !['user', 'unknown'].includes(normalized)
+    })
+  return profileName.trim() || name?.trim() || email || 'User'
+}
+
 /** Accept the UPS response envelope documented by the service (`content`). */
 export function extractBackendProfiles(response: unknown): BackendProfile[] {
   const data = isRecord(response) && 'data' in response ? response.data : response
@@ -569,25 +1353,102 @@ export function extractBackendProfiles(response: unknown): BackendProfile[] {
     .filter((profile): profile is BackendProfile => profile !== null)
 }
 
-export async function searchBackendProfiles(accessToken: string, searchQuery: string, userIds?: string[]): Promise<BackendProfile[]> {
+export async function searchBackendProfiles(accessToken: string, searchQuery: string, userIds?: string[], authenticatedUser?: BackendAuthenticatedIdentity): Promise<BackendProfile[]> {
   if (!EVENT_ID) throw new Error('VITE_EVENT_ID is required to load profiles.')
   const query = searchQuery.trim()
   const requestBody = { eventId: EVENT_ID, ...(userIds?.length ? { userIds } : query ? { searchQuery: query } : {}) }
-  const key = `${accessToken}:${JSON.stringify(requestBody)}`
+  const key = `${accessToken}:${JSON.stringify(requestBody)}:${authenticatedUser?.userId ?? ''}`
   const cached = profileSearchCache.get(key)
   if (cached && cached.expiresAt > Date.now()) return cached.profiles
   const existing = profileSearchInFlight.get(key)
   if (existing) return existing
-  const pending = request<unknown>(UPS_URL, '/api/v1/profiles/search', {
-    method: 'POST', headers: { Authorization: `Bearer ${accessToken}` },
+  const pending = request<unknown>(UPS_URL, '/api/v1/profiles/search?page=0&size=20', {
+    method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, x_tenant_code: requireUpsTenantCode() },
     body: JSON.stringify(requestBody),
   }).then((response) => {
     const profiles = extractBackendProfiles(response)
+    return mergeBackendMemberDirectory(accessToken, profiles, query, userIds, authenticatedUser)
+  }).then((profiles) => {
     profileSearchCache.set(key, { profiles, expiresAt: Date.now() + 15_000 })
     return profiles
   }).finally(() => { profileSearchInFlight.delete(key) })
   profileSearchInFlight.set(key, pending)
   return pending
+}
+
+/** Fetch server-calculated tender KPIs. The shared request layer deduplicates GETs and handles bounded safe retries. */
+export async function getBackendTenderKpis(accessToken: string, filters: TenderKpiFilters = {}): Promise<TenderKpiReport> {
+  if (filters.projectWorkflowId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(filters.projectWorkflowId)) {
+    throw new Error('projectWorkflowId must be a WMS workflow UUID.')
+  }
+  const query = new URLSearchParams()
+  if (filters.projectWorkflowId) query.set('projectWorkflowId', filters.projectWorkflowId)
+  if (filters.includeEscalation !== undefined) query.set('includeEscalation', String(filters.includeEscalation))
+  if (filters.onTimeMonth) query.set('onTimeMonth', filters.onTimeMonth)
+  if (filters.rosterMonth) query.set('rosterMonth', filters.rosterMonth)
+  const response = await request<unknown>(WMS_URL, `/api/v1/reports/tender-kpis${query.size ? `?${query}` : ''}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  })
+  const envelope = isRecord(response) ? response : null
+  const data = envelope && 'data' in envelope ? envelope.data : response
+  if (!isRecord(data)) throw new Error('The tender KPI report response was invalid.')
+  return { ...data, ...(envelope?.metaData ? { metaData: envelope.metaData } : {}) } as unknown as TenderKpiReport
+}
+
+/** Reads the authenticated user's UPS profile using the documented self endpoint. */
+export async function getMyBackendProfile(accessToken: string): Promise<BackendProfile | null> {
+  if (!EVENT_ID) throw new Error('VITE_EVENT_ID is required to load profiles.')
+  let response: unknown
+  try {
+    response = await request<unknown>(UPS_URL, `/api/v1/profiles/my?eventId=${encodeURIComponent(EVENT_ID)}`, {
+      headers: { Authorization: `Bearer ${accessToken}`, x_tenant_code: requireUpsTenantCode() },
+    })
+  } catch (error) {
+    if (error instanceof BackendHttpError && error.status === 404) return null
+    throw error
+  }
+  const body = payload(response)
+  const record = isRecord(body) && isRecord(body.profile) ? body.profile : body
+  return isRecord(record) ? mapBackendProfile(record) : null
+}
+
+/** Updates a profile row while retaining its cohort, status, and unedited attributes. */
+export function buildBackendProfileUpdate(profile: BackendProfile, update: { displayName?: string; email?: string }): {
+  cohort: unknown
+  status: unknown
+  attributes: Record<string, unknown>
+} {
+  const attributes = { ...(profile.attributes ?? {}) }
+  if (update.displayName !== undefined) {
+    const displayName = update.displayName.trim()
+    const parts = displayName.split(/\s+/).filter(Boolean)
+    attributes.firstName = parts[0] ?? ''
+    attributes.lastName = parts.slice(1).join(' ')
+    if (typeof attributes.name === 'string') attributes.name = displayName
+    if (typeof attributes.fullName === 'string') attributes.fullName = displayName
+  }
+  if (update.email !== undefined) attributes.email = update.email.trim()
+  return { cohort: profile.cohort, status: profile.profileStatus ?? profile.status, attributes }
+}
+
+export async function updateBackendProfile(
+  accessToken: string,
+  profile: BackendProfile,
+  update: { displayName?: string; email?: string },
+): Promise<BackendProfile | null> {
+  requireUpsTenantCode()
+  if (typeof profile.id !== 'string' || !profile.id) throw new Error('UPS profile ID is required to update a profile.')
+  const response = await request<unknown>(UPS_URL, `/api/v1/profiles/${encodeURIComponent(profile.id)}`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${accessToken}`, x_tenant_code: TENANT_CODE },
+    body: JSON.stringify(buildBackendProfileUpdate(profile, update)),
+  })
+  const body = payload(response)
+  const record = isRecord(body) && isRecord(body.profile) ? body.profile : body
+  for (const key of memberDirectoryCache.keys()) if (key.startsWith(`${accessToken}:`)) memberDirectoryCache.delete(key)
+  for (const key of profileSearchCache.keys()) if (key.startsWith(`${accessToken}:`)) profileSearchCache.delete(key)
+  principalProfilesCache.delete(accessToken)
+  return isRecord(record) ? mapBackendProfile(record) : null
 }
 
 export async function listBackendProjects(accessToken: string, options: { q?: string; status?: string; stage?: string; leadUserId?: string; projectWorkflowId?: string; cursor?: string; limit?: number } = {}): Promise<{ projects: BackendProject[]; nextCursor: string | null }> {
@@ -778,6 +1639,14 @@ export async function patchBackendWorkItem(accessToken: string, itemId: string, 
   }))
 }
 
+export async function setBackendWorkItemEstimate(accessToken: string, itemId: string, version: number | undefined, points: number | null | undefined, estimateMinutes: number | null): Promise<BackendApiRecord> {
+  return payload<BackendApiRecord>(await request<BackendApiRecord>(WMS_URL, `/api/v1/work-items/${encodeURIComponent(itemId)}/estimate`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${accessToken}`, ...(version !== undefined ? { 'If-Match': `"${version}"` } : {}) },
+    body: JSON.stringify({ ...(points != null ? { points } : {}), ...(estimateMinutes != null ? { estimateMinutes } : {}) }),
+  }))
+}
+
 export async function deleteBackendWorkItem(accessToken: string, itemId: string, version: number): Promise<void> {
   await request<unknown>(WMS_URL, `/api/v1/work-items/${encodeURIComponent(itemId)}`, {
     method: 'DELETE', headers: { Authorization: `Bearer ${accessToken}`, 'If-Match': `"${version}"` },
@@ -833,6 +1702,9 @@ export async function decideBackendWorkItemReview(accessToken: string, itemId: s
 }
 
 export async function logBackendWorkItemTime(accessToken: string, itemId: string, minutes: number, startedAt: string, note?: string): Promise<BackendApiRecord> {
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_TIME_ENTRY_MINUTES) {
+    throw new Error(`Time must be between 1 and ${MAX_TIME_ENTRY_MINUTES} minutes.`)
+  }
   return payload<BackendApiRecord>(await request<BackendApiRecord>(WMS_URL, `/api/v1/work-items/${encodeURIComponent(itemId)}/time-entries`, {
     method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Idempotency-Key': crypto.randomUUID() },
     body: JSON.stringify({ minutes, startedAt, billable: true, ...(note ? { note } : {}) }),
@@ -844,7 +1716,7 @@ export async function listBackendWorkItemTime(accessToken: string, itemId: strin
   let cursor: string | null = null
   let more = true
   while (more) {
-    const query = new URLSearchParams({ limit: '100' })
+    const query = new URLSearchParams({ limit: '100', current: 'true' })
     if (cursor) query.set('cursor', cursor)
     const response = await request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, `/api/v1/work-items/${encodeURIComponent(itemId)}/time-entries?${query}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -859,7 +1731,10 @@ export async function listBackendWorkItemTime(accessToken: string, itemId: strin
   return all
 }
 
-export async function patchBackendTimeEntry(accessToken: string, entryId: string, patch: Record<string, unknown>): Promise<BackendApiRecord> {
+export async function patchBackendTimeEntry(accessToken: string, entryId: string, patch: BackendTimeEntryPatch): Promise<BackendApiRecord> {
+  if (patch.minutes !== undefined && (!Number.isInteger(patch.minutes) || patch.minutes < 1 || patch.minutes > MAX_TIME_ENTRY_MINUTES)) {
+    throw new Error(`Time must be between 1 and ${MAX_TIME_ENTRY_MINUTES} minutes.`)
+  }
   return payload<BackendApiRecord>(await request<BackendApiRecord>(WMS_URL, `/api/v1/time-entries/${encodeURIComponent(entryId)}`, {
     method: 'PATCH', headers: { Authorization: `Bearer ${accessToken}`, 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(patch),
   }))

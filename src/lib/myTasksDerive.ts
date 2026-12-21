@@ -7,7 +7,7 @@
  * never disagree (same doctrine as timeReport.ts).
  */
 
-import type { Task } from '../types/models'
+import type { Project, Task } from '../types/models'
 import { isTerminal } from './taskStatus'
 import { parseDateKey, shiftDateKey, todayDateKey } from './duration'
 
@@ -20,6 +20,15 @@ export type TeamBucket = {
   teamId: string
   teamName: string
   tasks: Task[]
+}
+
+/** Adds project display titles from the project list already loaded by the view. */
+export function attachProjectTitles(tasks: Task[], projects: Pick<Project, 'id' | 'title'>[]): Task[] {
+  const titleById = new Map(projects.map((project) => [project.id, project.title]))
+  return tasks.map((task) => ({
+    ...task,
+    projectTitle: titleById.get(task.projectId) ?? task.projectTitle,
+  }))
 }
 
 export function groupByProjectTeam(tasks: Task[]): ProjectBucket[] {

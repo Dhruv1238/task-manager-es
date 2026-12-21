@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ShieldCheck, Save, Sparkles, ArrowRight, Users } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
@@ -12,26 +12,20 @@ import {
   starterHierarchy,
 } from '../lib/permissions/roleHierarchyAuthoring'
 import { setUserRoles } from '../lib/firestore'
-import { createBackendCompanyRole, listBackendCompanyRoleHolders, listBackendCompanyRoles, listBackendPermissions, listBackendRoleLevels, patchBackendCompanyRole, retireBackendCompanyRole, setBackendCompanyRoleHolder, setBackendCompanyRolePermissions, setBackendRoleLevels } from '../lib/backendApi'
+import { createBackendCompanyRole, formatBackendRoleError, listBackendCompanyRoleHolders, listBackendCompanyRoles, listBackendPermissions, listBackendRoleLevels, patchBackendCompanyRole, retireBackendCompanyRole, setBackendCompanyRoleHolder, setBackendCompanyRolePermissions, setBackendRoleLevels } from '../lib/backendApi'
 import type { BackendCompanyRole, BackendPermission, BackendRoleLevel } from '../lib/backendApi'
 import type { HierarchyLevel, ModuleGrant, RoleDef } from '../types/v2'
+import { BACKEND_MODULE_RIGHTS } from '../lib/backendPermissions'
+import { buildWmsRolePermissionList, findUnresolvedWmsHierarchyEntries, mapWmsCompanyRoles, serializeBackendHierarchy, serializeWmsHierarchyDraft, supportedWmsPermissionMap, wmsHierarchySaveDecision, wmsRolePermissionsChanged } from '../lib/wmsRoleMapping'
 
-const WMS_MODULE_RIGHTS: Record<string, Partial<Record<'view' | 'create' | 'update' | 'delete', string>>> = {
-  projects: { view: 'space_view', create: 'space_create', update: 'space_manage' },
-  tasks: { view: 'item_view', create: 'item_create', update: 'item_update', delete: 'item_delete' },
-  teams: { view: 'space_view', create: 'role_assign', update: 'role_assign' },
-  workflows: { view: 'space_view', create: 'workflow_manage', update: 'workflow_manage' },
-  settings: { view: 'tenant_configure', update: 'tenant_configure' },
-}
-const WMS_MAPPED_RIGHTS = new Set(Object.values(WMS_MODULE_RIGHTS).flatMap((ops) => Object.values(ops).filter(Boolean).map((key) => `portal:work:${key}`)))
+const WMS_MODULE_RIGHTS = BACKEND_MODULE_RIGHTS
 
 function companyRoleKey(role: RoleDef): string {
   return role.id.trim().toLowerCase().replace(/-/g, '_')
 }
 
 function matchingCompanyRole(companyRoles: BackendCompanyRole[], localRole: RoleDef) {
-  const key = companyRoleKey(localRole)
-  return companyRoles.find((role) => String(role.key ?? '').toLowerCase() === key)
+  return companyRoles.find((role) => role.key === localRole.id) ?? companyRoles.find((role) => role.id === localRole.id)
 }
 
 // Phase 3: the "who and what they can touch" surface — N-level hierarchy +
@@ -49,14 +43,17 @@ export default function RolesHierarchy() {
   const { users } = useAllUsers()
   const backendMode = Boolean(localStorage.getItem('es_access_token'))
   const [backendRoles, setBackendRoles] = useState<BackendCompanyRole[]>([])
+  const [backendReady, setBackendReady] = useState(false)
   const [backendPermissions, setBackendPermissions] = useState<BackendPermission[]>([])
   const [backendHolders, setBackendHolders] = useState<Record<string, string[]>>({})
   const [backendLevels, setBackendLevels] = useState<BackendRoleLevel[]>([])
+  const pendingCreateKeys = useRef(new Map<string, string>())
+  const initialHierarchyDraft = useRef<string | null>(null)
 
   // Membership is assigned against the PERSISTED roles (a stable id must exist on
   // a user's roleIds), independent of the in-progress hierarchy edit above.
   const savedRoles = useMemo(() => backendMode
-    ? backendRoles.map((role, index) => ({ id: role.key ?? role.id, label: role.name, description: role.description ?? '', level: backendLevels.findIndex((level) => level.roles.some((name) => name.toLowerCase() === role.name.toLowerCase())) + 1 || index + 1, order: index, moduleGrants: {} })) as RoleDef[]
+    ? mapWmsCompanyRoles(backendRoles, backendLevels, {}, [])
     : org.roleHierarchy ?? [], [backendMode, backendRoles, backendLevels, org.roleHierarchy])
 
   // Add/remove members for one role by rewriting each affected user's roleIds.
@@ -65,19 +62,23 @@ export default function RolesHierarchy() {
     if (!user) return
     const token = localStorage.getItem('es_access_token')
     if (token) {
-      const companyRole = backendRoles.find((role) => (role.key && role.key === roleId.replace(/-/g, '_')) || (role.key && role.key === roleId) || role.id === roleId)
+      const companyRole = backendRoles.find((role) => role.key === roleId || role.id === roleId)
       if (!companyRole?.id) { setError(`This role has not been saved to WMS yet. Save the role definitions before assigning members.`); return }
+      if (companyRole.everyone) { setError('The everyone role applies automatically and cannot be assigned to individual members.'); return }
       const current = backendHolders[companyRole.id] ?? []
       const next = new Set(nextUids)
       try {
-        await Promise.all([
-          ...nextUids.filter((uid) => !current.includes(uid)).map((uid) => setBackendCompanyRoleHolder(token, companyRole.id, uid, true)),
-          ...current.filter((uid) => !next.has(uid)).map((uid) => setBackendCompanyRoleHolder(token, companyRole.id, uid, false)),
-        ])
-        setBackendHolders((prev) => ({ ...prev, [companyRole.id]: nextUids }))
+        for (const uid of nextUids.filter((value) => !current.includes(value))) await setBackendCompanyRoleHolder(token, companyRole.id, uid, true)
+        for (const uid of current.filter((value) => !next.has(value))) await setBackendCompanyRoleHolder(token, companyRole.id, uid, false)
+        const refreshed = (await listBackendCompanyRoleHolders(token, companyRole.id)).map((holder) => holder.userId)
+        setBackendHolders((prev) => ({ ...prev, [companyRole.id]: refreshed }))
         setError(null)
       } catch (saveError) {
-        setError(saveError instanceof Error ? saveError.message : 'Could not update role holders.')
+        try {
+          const refreshed = (await listBackendCompanyRoleHolders(token, companyRole.id)).map((holder) => holder.userId)
+          setBackendHolders((prev) => ({ ...prev, [companyRole.id]: refreshed }))
+        } catch { /* Preserve the last known holders while reporting the failed operation. */ }
+        setError(formatBackendRoleError(saveError))
       }
       return
     }
@@ -103,11 +104,11 @@ export default function RolesHierarchy() {
     }
   }
 
-  const seeded = useMemo(() => starterHierarchy(org), [org])
+  const seeded = useMemo(() => backendMode ? { levels: [], roles: [] } : starterHierarchy(org), [backendMode, org])
   const [levelDraft, setLevelDraft] = useState<HierarchyLevel[] | null>(null)
   const [roleDraft, setRoleDraft] = useState<RoleDef[] | null>(null)
-  const levels = levelDraft ?? org.hierarchyLevels ?? seeded.levels
-  const roles = roleDraft ?? org.roleHierarchy ?? seeded.roles
+  const levels = levelDraft ?? (backendMode ? [] : org.hierarchyLevels ?? seeded.levels)
+  const roles = roleDraft ?? (backendMode ? [] : org.roleHierarchy ?? seeded.roles)
   const setLevels = useCallback<Dispatch<SetStateAction<HierarchyLevel[]>>>((update) => {
     setLevelDraft((current) => {
       const previous = current ?? org.hierarchyLevels ?? seeded.levels
@@ -123,6 +124,17 @@ export default function RolesHierarchy() {
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const unresolvedHierarchyEntries = useMemo(
+    () => backendMode ? findUnresolvedWmsHierarchyEntries(backendLevels, backendRoles) : [],
+    [backendMode, backendLevels, backendRoles],
+  )
+  const hierarchyWarning = unresolvedHierarchyEntries.length
+    ? `WMS hierarchy contains unrecognized role key${unresolvedHierarchyEntries.length === 1 ? '' : 's'}: ${unresolvedHierarchyEntries.map((entry) => `“${entry.roleKey}” in ${entry.levelName}`).join(', ')}. The hierarchy is preserved and cannot be changed until these keys are resolved in WMS.`
+    : null
+  const supportedPermissionKeys = useMemo(
+    () => supportedWmsPermissionMap(WMS_MODULE_RIGHTS, backendPermissions),
+    [backendPermissions],
+  )
 
   useEffect(() => {
     const token = localStorage.getItem('es_access_token')
@@ -136,17 +148,14 @@ export default function RolesHierarchy() {
         setBackendPermissions(catalog)
         setBackendHolders(Object.fromEntries(holderRows))
         setBackendLevels(roleLevels)
-        const levelFor = (name: string, index: number) => roleLevels.findIndex((level) => level.roles.some((roleName) => roleName.toLowerCase() === name.toLowerCase())) + 1 || index + 1
-        setRoles(companyRoles.map((role, index) => {
-          const held = new Set(role.permissions ?? [])
-          const moduleGrants: Record<string, ModuleGrant> = {}
-          for (const [module, operations] of Object.entries(WMS_MODULE_RIGHTS)) {
-            const allowed = (key?: string) => Boolean(role.allPermissions || (key && (held.has(`portal:work:${key}`) || held.has(key))))
-            moduleGrants[module] = { view: allowed(operations.view), create: allowed(operations.create), update: allowed(operations.update), delete: allowed(operations.delete) }
-          }
-          return { id: role.key ?? role.id, label: role.name, description: role.description ?? '', level: levelFor(role.name, index), order: index, moduleGrants }
-        }))
-        if (roleLevels.length) setLevels(roleLevels.map((level, index) => ({ level: index + 1, label: level.name })))
+        const mappedRoles = mapWmsCompanyRoles(companyRoles, roleLevels, WMS_MODULE_RIGHTS, catalog)
+        const mappedLevels = roleLevels.map((level, index) => ({ level: level.level ?? index + 1, label: level.name }))
+        setRoles(mappedRoles)
+        setLevels(mappedLevels)
+        initialHierarchyDraft.current = serializeWmsHierarchyDraft(mappedLevels, mappedRoles)
+        const unresolved = findUnresolvedWmsHierarchyEntries(roleLevels, companyRoles)
+        if (unresolved.length) setError(`WMS hierarchy contains unrecognized role key${unresolved.length === 1 ? '' : 's'}: ${unresolved.map((entry) => `“${entry.roleKey}” in ${entry.levelName}`).join(', ')}. The hierarchy is preserved and cannot be changed until these keys are resolved in WMS.`)
+        setBackendReady(true)
       })
       .catch((loadError) => { if (!cancelled) setError(loadError instanceof Error ? loadError.message : 'Could not load WMS roles.') })
     return () => { cancelled = true }
@@ -158,57 +167,43 @@ export default function RolesHierarchy() {
     setError(null)
     try {
       const token = localStorage.getItem('es_access_token')
-      const unsupportedGrants: string[] = []
       if (token) {
-        const catalogKeys = new Set(backendPermissions.map((permission) => permission.key))
-        const rightsByRole = new Map<string, string[]>()
+        if (!backendReady) throw new Error('WMS company roles did not load. Reload the page before saving role definitions.')
+        const hierarchyDecision = wmsHierarchySaveDecision(initialHierarchyDraft.current, serializeWmsHierarchyDraft(levels, roles), unresolvedHierarchyEntries.length)
+        if (hierarchyDecision.blocked) {
+          throw new Error(hierarchyWarning ?? 'The WMS hierarchy contains unresolved role keys and cannot be safely changed.')
+        }
         for (const role of roles) {
-          const rights = new Set<string>()
           const existingRole = matchingCompanyRole(backendRoles, role)
           if (existingRole?.allPermissions) {
-            const allMapped = Object.entries(WMS_MODULE_RIGHTS).every(([module, operations]) =>
-              Object.entries(operations).every(([op]) => role.moduleGrants?.[module]?.[op as keyof ModuleGrant] === true))
-            if (!allMapped) throw new Error(`“${role.label}” grants every WMS permission. Its all-permissions flag cannot be narrowed through this UI.`)
-            rightsByRole.set(role.id, existingRole.permissions ?? [])
-            continue
-          }
-          for (const [module, grant] of Object.entries(role.moduleGrants ?? {})) {
-            for (const op of ['view', 'create', 'update', 'delete'] as const) {
-              if (!grant?.[op as keyof ModuleGrant]) continue
-              const right = WMS_MODULE_RIGHTS[module]?.[op]
-              if (!right) {
-                unsupportedGrants.push(`${role.label}: ${module}.${op}`)
-                continue
-              }
-              const key = `portal:work:${right}`
-              if (!catalogKeys.has(key) && !catalogKeys.has(right)) {
-                unsupportedGrants.push(`${role.label}: ${key} (not in WMS permission catalogue)`)
-                continue
-              }
-              rights.add(catalogKeys.has(key) ? key : right)
+            const allMapped = Object.entries(supportedPermissionKeys).every(([module, operations]) =>
+              Object.keys(operations).every((op) => role.moduleGrants?.[module]?.[op as keyof ModuleGrant] === true))
+            if (!allMapped) {
+              throw new Error(`“${role.label}” has allPermissions=true. Its work permissions cannot be narrowed through this matrix.`)
             }
           }
-          rightsByRole.set(role.id, [...rights])
         }
 
         // Read immediately before saving so a prior successful/ambiguous request is
         // discovered by its stable WMS key instead of being created a second time.
         const existing = await listBackendCompanyRoles(token)
-        const rolesByKey = new Map<string, BackendCompanyRole>(existing.filter((role) => role.key).map((role) => [role.key!.toLowerCase(), role]))
+        const rolesByKey = new Map<string, BackendCompanyRole>(existing.filter((role) => role.key).map((role) => [role.key!, role]))
         const failures: string[] = []
         for (const role of roles) {
           const key = companyRoleKey(role)
-          let companyRole = rolesByKey.get(key)
-          const permissions = [...new Set([
-            ...(rightsByRole.get(role.id) ?? []),
-            ...(companyRole?.permissions ?? []).filter((permission) => !WMS_MAPPED_RIGHTS.has(permission.startsWith('portal:work:') ? permission : `portal:work:${permission}`)),
-          ])]
+          let companyRole = matchingCompanyRole(existing, role) ?? rolesByKey.get(key)
+          const permissions = buildWmsRolePermissionList(role, companyRole?.permissions ?? [], WMS_MODULE_RIGHTS, backendPermissions)
           if (!companyRole) {
             try {
-              companyRole = await createBackendCompanyRole(token, { key, name: role.label, description: role.description ?? '', permissions })
-              if (companyRole?.key) rolesByKey.set(String(companyRole.key).toLowerCase(), companyRole)
+              const createInput = { key, name: role.label, description: role.description ?? '', permissions }
+              const actionKey = `${key}:${JSON.stringify(createInput)}`
+              const idempotencyKey = pendingCreateKeys.current.get(actionKey) ?? crypto.randomUUID()
+              pendingCreateKeys.current.set(actionKey, idempotencyKey)
+              companyRole = await createBackendCompanyRole(token, createInput, idempotencyKey)
+              pendingCreateKeys.current.delete(actionKey)
+              if (companyRole?.key) rolesByKey.set(companyRole.key, companyRole)
             } catch (createError) {
-              failures.push(`${role.label}: ${createError instanceof Error ? createError.message : 'WMS role creation failed.'}`)
+              failures.push(`${role.label}: ${formatBackendRoleError(createError)}`)
               continue
             }
           } else {
@@ -216,15 +211,15 @@ export default function RolesHierarchy() {
               if (companyRole.name !== role.label || (companyRole.description ?? '') !== (role.description ?? '')) {
                 companyRole = await patchBackendCompanyRole(token, companyRole.id, companyRole.version, { name: role.label, description: role.description ?? '', everyone: companyRole.everyone, allPermissions: companyRole.allPermissions })
                 if (!companyRole?.version) throw new Error('WMS did not return the updated role version; permissions were not changed.')
-                rolesByKey.set(key, companyRole)
+                if (companyRole.key) rolesByKey.set(companyRole.key, companyRole)
               }
-              if (!companyRole.allPermissions && JSON.stringify([...(companyRole.permissions ?? [])].sort()) !== JSON.stringify([...permissions].sort())) {
+              if (!companyRole.allPermissions && wmsRolePermissionsChanged(companyRole.permissions ?? [], permissions, WMS_MODULE_RIGHTS, backendPermissions)) {
                 companyRole = await setBackendCompanyRolePermissions(token, companyRole.id, companyRole.version, permissions)
                 if (!companyRole?.version) throw new Error('WMS did not return the updated role version.')
-                rolesByKey.set(key, companyRole)
+                if (companyRole.key) rolesByKey.set(companyRole.key, companyRole)
               }
             } catch (updateError) {
-              failures.push(`${role.label}: ${updateError instanceof Error ? updateError.message : 'WMS role update failed.'}`)
+              failures.push(`${role.label}: ${formatBackendRoleError(updateError)}`)
             }
           }
         }
@@ -236,22 +231,27 @@ export default function RolesHierarchy() {
           setError(`Some role changes were not saved: ${failures.join('; ')}`)
           return
         }
-        const removedRoles = savedRoles.filter((previous) => !roles.some((role) => companyRoleKey(role) === String(previous.id).toLowerCase().replace(/-/g, '_')))
+        const removedRoles = savedRoles.filter((previous) => !roles.some((role) => role.id === previous.id))
         for (const previous of removedRoles) {
-          const retiring = refreshedRoles.find((item) => item.key === String(previous.id).toLowerCase().replace(/-/g, '_'))
+          const retiring = refreshedRoles.find((item) => item.key === previous.id || item.id === previous.id)
           if (!retiring?.id) continue
           try { await retireBackendCompanyRole(token, retiring.id) }
-          catch (retireError) { failures.push(`${retiring.name}: ${retireError instanceof Error ? retireError.message : 'WMS role could not be retired.'}`) }
+          catch (retireError) { failures.push(`${retiring.name}: ${formatBackendRoleError(retireError)}`) }
         }
         setBackendRoles(await listBackendCompanyRoles(token))
         if (failures.length) {
           setError(`Some role changes were not saved: ${failures.join('; ')}`)
           return
         }
-        await setBackendRoleLevels(token, [...levels].sort((a, b) => a.level - b.level).map((level) => ({
-          name: level.label,
-          roles: roles.filter((role) => role.level === level.level).map((role) => role.label),
-        })).filter((level) => level.roles.length > 0))
+        if (hierarchyDecision.save) {
+          const roleKeys = new Map<string, string>()
+          for (const role of roles) {
+            const savedRole = rolesByKey.get(role.id) ?? rolesByKey.get(companyRoleKey(role)) ?? refreshedRoles.find((candidate) => candidate.key === role.id)
+            if (savedRole?.key) roleKeys.set(role.id, savedRole.key)
+          }
+          await setBackendRoleLevels(token, serializeBackendHierarchy(levels, roles, roleKeys))
+        }
+        initialHierarchyDraft.current = serializeWmsHierarchyDraft(levels, roles)
       } else {
         await saveRoleHierarchy(user.uid, levels, roles)
       }
@@ -268,9 +268,7 @@ export default function RolesHierarchy() {
         return
       }
       setSaved(true)
-      if (backendMode && unsupportedGrants.length) {
-        setError(`WMS roles were saved, but these UI permissions have no documented WMS mapping and were not applied: ${unsupportedGrants.join(', ')}.`)
-      }
+      if (backendMode && hierarchyWarning) setError(hierarchyWarning)
       setTimeout(() => setSaved(false), 2500)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not save the hierarchy.')
@@ -280,6 +278,7 @@ export default function RolesHierarchy() {
   }
 
   function applyStarter() {
+    if (backendMode) return
     setLevels(seeded.levels)
     setRoles(seeded.roles)
   }
@@ -294,13 +293,14 @@ export default function RolesHierarchy() {
           <div>
             <h1 className="text-lg font-semibold tracking-tight text-fg">Roles &amp; access</h1>
             <p className="text-xs text-fg-subtle">
-              Define your authority levels and what each role can touch. Higher levels inherit lower
-              levels&rsquo; access.
+              {backendMode
+                ? 'WMS role levels determine workflow eligibility. Direct company-role permissions determine access.'
+                : <>Define your authority levels and what each role can touch. Higher levels inherit lower levels&rsquo; access.</>}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2">
-          {!roles.length && (
+          {!backendMode && !roles.length && (
             <button
               type="button"
               onClick={applyStarter}
@@ -354,7 +354,7 @@ export default function RolesHierarchy() {
             <h2 className="mb-3 text-sm font-medium uppercase tracking-wider text-fg-subtle">
               Module access
             </h2>
-            <ModuleAccessGrid roles={roles} onChange={setRoles} />
+            <ModuleAccessGrid roles={roles} onChange={setRoles} backendMode={backendMode} permissionKeys={backendMode ? supportedPermissionKeys : undefined} />
           </section>
         )}
 
@@ -364,14 +364,16 @@ export default function RolesHierarchy() {
               <Users size={14} /> Members
             </h2>
             <p className="mb-3 text-xs text-fg-subtle">
-              Assign people to each role. A person also inherits every lower-authority role&rsquo;s
-              access. {savedRoles.length !== roles.length && 'Save the hierarchy above to assign members to new roles.'}
+              {backendMode
+                ? 'Assign people to explicit WMS company roles. The everyone role applies automatically; hierarchy levels do not grant permissions.'
+                : <>Assign people to each role. A person also inherits every lower-authority role&rsquo;s access.</>}{' '}
+              {savedRoles.length !== roles.length && 'Save the hierarchy above to assign members to new roles.'}
             </p>
             <div className="space-y-3 rounded-2xl border border-line bg-card p-5">
               {[...savedRoles]
                 .sort((a, b) => a.level - b.level || a.order - b.order)
                 .map((role) => {
-                  const backendRole = backendRoles.find((item) => item.key === role.id || item.key === role.id.replace(/-/g, '_') || item.id === role.id)
+                  const backendRole = backendRoles.find((item) => item.key === role.id || item.id === role.id)
                   const holders = backendMode
                     ? (backendRole ? backendHolders[backendRole.id] ?? [] : [])
                     : users.filter((u) => (u.roleIds ?? []).includes(role.id)).map((u) => u.uid)
@@ -382,15 +384,19 @@ export default function RolesHierarchy() {
                     >
                       <div className="min-w-0 sm:w-44 sm:shrink-0">
                         <div className="truncate text-sm font-medium text-fg">{role.label}</div>
-                        <div className="text-[11px] text-fg-subtle">Level {role.level}</div>
+                        <div className="text-[11px] text-fg-subtle">{role.level > 0 ? `Level ${role.level}` : 'Unranked'}</div>
                       </div>
                       <div className="min-w-0 flex-1">
-                        <UserPicker
-                          mode="multi"
-                          value={holders}
-                          onChange={(v) => void saveRoleMembers(role.id, v)}
-                          placeholder={`Add people to ${role.label}`}
-                        />
+                        {backendRole?.everyone ? (
+                          <span className="text-xs text-fg-subtle">Automatically applies to everyone</span>
+                        ) : (
+                          <UserPicker
+                            mode="multi"
+                            value={holders}
+                            onChange={(v) => void saveRoleMembers(role.id, v)}
+                            placeholder={`Add people to ${role.label}`}
+                          />
+                        )}
                       </div>
                     </div>
                   )

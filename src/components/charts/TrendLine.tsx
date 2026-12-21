@@ -38,7 +38,7 @@ function edgeAlignedTick({
 
 export interface TrendPoint {
   label: string
-  value: number
+  value: number | null
   // Optional counts behind the plotted value, appended to the tooltip. A rate
   // on its own ("23%") hides its denominator, so percent series pass the raw
   // numerator/denominator here (e.g. '12 of 52 users').
@@ -51,6 +51,8 @@ interface Props {
   data: TrendPoint[]
   // Format the value as a 0..1 percentage (pins the y-axis to 0..100%).
   percent?: boolean
+  /** `percent` values from WMS are already 0..100; legacy KPI values are 0..1. */
+  percentIsWhole?: boolean
   valueSuffix?: string
   // Optional dashed baseline reference (e.g. the baseline cohort median).
   reference?: { value: number; label?: string }
@@ -59,13 +61,13 @@ interface Props {
 // Single-series time-series line. No legend (the title names the series); the
 // tooltip carries per-point values. Reused by cycle-time, on-time, throughput,
 // rework and win-rate.
-export default function TrendLine({ title, subtitle, data, percent, valueSuffix, reference }: Props) {
+export default function TrendLine({ title, subtitle, data, percent, percentIsWhole = false, valueSuffix, reference }: Props) {
   // Printing resizes the container, which restarts Recharts' 1500ms line
   // transition. The print pass would then capture the line part-way to its new
   // position, so snap straight to the final geometry instead.
   const printing = usePrintMode()
   const fmt = (v: number) =>
-    percent ? `${Math.round(v * 100)}%` : `${Math.round(v * 100) / 100}${valueSuffix ?? ''}`
+    v == null ? '—' : percent ? `${percentIsWhole ? v.toFixed(1) : Math.round(v * 100)}%` : `${Math.round(v * 100) / 100}${valueSuffix ?? ''}`
   return (
     <ChartCard title={title} subtitle={subtitle} empty={data.length === 0}>
       <ResponsiveContainer width="100%" height="100%">
@@ -76,8 +78,8 @@ export default function TrendLine({ title, subtitle, data, percent, valueSuffix,
             tick={AXIS_STYLE}
             stroke={GRID_COLOR}
             width={44}
-            domain={percent ? [0, 1] : [0, 'auto']}
-            tickFormatter={(v) => (percent ? `${Math.round(v * 100)}%` : String(v))}
+            domain={percent ? (percentIsWhole ? [0, 100] : [0, 1]) : [0, 'auto']}
+            tickFormatter={(v) => (percent ? `${percentIsWhole ? Number(v).toFixed(1) : Math.round(v * 100)}%` : String(v))}
           />
           <Tooltip
             contentStyle={TOOLTIP_STYLE}
@@ -86,7 +88,7 @@ export default function TrendLine({ title, subtitle, data, percent, valueSuffix,
             cursor={{ stroke: 'var(--color-line-strong)' }}
             formatter={(value, _name, item) => {
               const detail = (item?.payload as TrendPoint | undefined)?.detail
-              const shown = fmt(Number(value))
+              const shown = value == null ? '—' : fmt(Number(value))
               return [detail ? `${shown} · ${detail}` : shown, title]
             }}
           />

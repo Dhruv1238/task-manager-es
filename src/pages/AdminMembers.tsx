@@ -14,12 +14,13 @@ import { getFunctions, httpsCallable } from 'firebase/functions'
 import { useAuth } from '../contexts/AuthContext'
 import { useOrgStructure } from '../contexts/AppConfigContext'
 import { usePermissions } from '../hooks/usePermissions'
-import { useAllUsers } from '../hooks/useAllUsers'
 import { setUserRoles, setUserStatus, tenantCol } from '../lib/firestore'
 import { hasBackendCapability } from '../lib/backendPermissions'
-import { listBackendCompanyRoleHolders, listBackendCompanyRoles, setBackendCompanyRoleHolder } from '../lib/backendApi'
-import type { BackendCompanyRole } from '../lib/backendApi'
+import { formatBackendRoleError, getUMSUser, listBackendCompanyRoleHolders, listBackendCompanyRoles, listBackendMembers, patchBackendPrincipal, replaceBackendMemberRoles, resolveBackendPrincipal, searchBackendProfiles, updateBackendProfile, updateUMSUserName } from '../lib/backendApi'
+import type { BackendCompanyRole, BackendProfile } from '../lib/backendApi'
+import type { CreateMemberResult } from '../lib/createMember'
 import { usePaginatedQuery } from '../hooks/usePaginatedQuery'
+import { useAllTeams } from '../hooks/useAllTeams'
 import type { User } from '../types/models'
 import type { RoleDef } from '../types/v2'
 import AdminActionBar from '../components/admin/AdminActionBar'
@@ -66,12 +67,14 @@ function ProfileEditModal({
   error,
   onClose,
   onSave,
+  emailEditable,
 }: {
   user: User | null
   saving: boolean
   error: string | null
   onClose: () => void
   onSave: (uid: string, displayName: string, email: string) => void
+  emailEditable: boolean
 }) {
   const [displayName, setDisplayName] = useState('')
   const [email, setEmail] = useState('')
@@ -81,7 +84,7 @@ function ProfileEditModal({
   }, [user])
   if (!user) return null
   return (
-    <Modal open onClose={onClose} title={`Edit member · ${user.displayName}`} description="Update the member's name and sign-in email." closeOnBackdrop={!saving}>
+    <Modal open onClose={onClose} title={`Edit member · ${user.displayName}`} description="Update the member's profile." closeOnBackdrop={!saving}>
       <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); onSave(user.uid, displayName, email) }}>
         {error && <p className="rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-3 py-2 text-sm text-tone-danger-fg">{error}</p>}
         <label className="block space-y-1.5 text-sm text-fg-muted">
@@ -90,12 +93,12 @@ function ProfileEditModal({
         </label>
         <label className="block space-y-1.5 text-sm text-fg-muted">
           <span>Email</span>
-          <input required type="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} className="w-full rounded-lg border border-line bg-fill-1 px-3 py-2.5 text-fg outline-none focus:border-brand" />
-          <span className="block text-xs text-fg-subtle">Changing this also updates the member's Firebase sign-in email.</span>
+          <input required type="email" maxLength={254} value={email} disabled={!emailEditable} onChange={(event) => setEmail(event.target.value)} className="w-full rounded-lg border border-line bg-fill-1 px-3 py-2.5 text-fg outline-none focus:border-brand disabled:cursor-not-allowed disabled:opacity-60" />
+          <span className="block text-xs text-fg-subtle">{emailEditable ? "This updates the member's UPS profile. Sign-in credentials are managed separately." : 'Email changes are not supported for UMS-only members.'}</span>
         </label>
         <div className="flex gap-3 pt-2">
           <button type="button" onClick={onClose} disabled={saving} className="flex-1 rounded-lg border border-line bg-fill-2 px-4 py-2.5 text-sm font-medium text-fg-muted disabled:opacity-60">Cancel</button>
-          <button type="submit" disabled={saving || !displayName.trim() || !email.trim()} className="flex-1 rounded-lg bg-brand-gradient px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60">{saving ? 'Saving…' : 'Save changes'}</button>
+          <button type="submit" disabled={saving || !displayName.trim() || (emailEditable && !email.trim())} className="flex-1 rounded-lg bg-brand-gradient px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60">{saving ? 'Saving…' : 'Save changes'}</button>
         </div>
       </form>
     </Modal>
@@ -192,7 +195,14 @@ export default function AdminMembers() {
   const [backendMode] = useState(() => Boolean(localStorage.getItem('es_access_token')))
   const perms = usePermissions()
   const org = useOrgStructure()
-  const { users: backendProfiles, loading: backendLoading, searchUsers, clearUsers, searchError: backendSearchError } = useAllUsers()
+  const { teams: backendTeams } = useAllTeams({ backendOnly: backendMode })
+  const [backendMembers, setBackendMembers] = useState<BackendProfile[]>([])
+  const [backendLoading, setBackendLoading] = useState(false)
+  const [backendError, setBackendError] = useState<string | null>(null)
+  const [backendPage, setBackendPage] = useState(0)
+  const [backendLast, setBackendLast] = useState(false)
+  const [backendTotal, setBackendTotal] = useState(0)
+  const [backendLoadingMore, setBackendLoadingMore] = useState(false)
   const [backendRoles, setBackendRoles] = useState<BackendCompanyRole[]>([])
   const [backendRoleIdsByUser, setBackendRoleIdsByUser] = useState<Record<string, string[]>>({})
   const [search, setSearch] = useState('')
@@ -210,8 +220,8 @@ export default function AdminMembers() {
   // Deactivation is gated on the members:update permission (super-admins always
   // qualify via the coarse flag). The confirm modal + per-row guardrails below
   // enforce no-self-deactivate and the last-super-admin rule.
-  const canEditProfiles = !backendMode && perms.isSuperAdmin
-  const canManageMembers = !backendMode && (perms.isSuperAdmin || perms.can('members', 'update'))
+  const canEditProfiles = backendMode ? canAssignRoles : perms.isSuperAdmin
+  const canManageMembers = backendMode ? canAssignRoles : (perms.isSuperAdmin || perms.can('members', 'update'))
   // Temp-password visibility is its own sensitive grant (credentials module in
   // the access matrix) — members:view alone must not expose credentials.
   const canViewCredentials = !backendMode && (perms.isSuperAdmin || perms.can('credentials', 'view'))
@@ -226,12 +236,33 @@ export default function AdminMembers() {
 
   useEffect(() => {
     if (!backendMode) return
-    if (!debouncedSearch) {
-      clearUsers()
-      return
-    }
-    void searchUsers(debouncedSearch)
-  }, [backendMode, debouncedSearch, clearUsers, searchUsers])
+    let cancelled = false
+    const token = localStorage.getItem('es_access_token')
+    queueMicrotask(() => {
+      if (cancelled) return
+      setBackendMembers([])
+      setBackendPage(0)
+      setBackendLast(false)
+      setBackendTotal(0)
+      if (!token) {
+        setBackendError('Your backend session has expired. Sign in again to load members.')
+        return
+      }
+      setBackendLoading(true)
+      setBackendError(null)
+      const authenticatedUser = firebaseUser ? { userId: firebaseUser.uid, displayName: profile?.displayName, email: profile?.email ?? firebaseUser.email ?? '' } : undefined
+      void listBackendMembers(token, { page: 0, size: 20, searchQuery: debouncedSearch, authenticatedUser }).then((page) => {
+        if (cancelled) return
+        setBackendMembers(page.members)
+        setBackendPage(page.page)
+        setBackendLast(page.last)
+        setBackendTotal(page.totalElements)
+      }).catch((loadError) => {
+        if (!cancelled) setBackendError(loadError instanceof Error ? loadError.message : 'Could not load WMS members.')
+      }).finally(() => { if (!cancelled) setBackendLoading(false) })
+    })
+    return () => { cancelled = true }
+  }, [backendMode, debouncedSearch, firebaseUser?.uid, firebaseUser?.email, profile?.displayName, profile?.email])
 
   useEffect(() => {
     const token = localStorage.getItem('es_access_token')
@@ -277,18 +308,78 @@ export default function AdminMembers() {
     [backendMode, debouncedSearch],
   )
 
-  const { items: firestoreUsers, setItems: setUsers, loading: firestoreLoading, loadingMore, hasMore: firestoreHasMore, loadMore, error: firestoreError } =
+  const { items: firestoreUsers, setItems: setUsers, loading: firestoreLoading, loadingMore: firestoreLoadingMore, hasMore: firestoreHasMore, loadMore, error: firestoreError } =
     usePaginatedQuery<User>(buildQuery, PAGE_SIZE, [backendMode, debouncedSearch], (snap) => snap.data() as User)
 
   const hierarchyRoles = useMemo(() => backendMode
     ? backendRoles.map((role, index) => ({ id: String(role.key ?? role.id), label: role.name, description: role.description ?? '', level: index + 1, order: index, moduleGrants: {} })) as RoleDef[]
     : org.roleHierarchy ?? [], [backendMode, backendRoles, org.roleHierarchy])
+  const teamIdsByUser = new Map<string, string[]>()
+  if (backendMode) {
+    for (const team of backendTeams) for (const uid of team.memberIds) {
+      teamIdsByUser.set(uid, [...(teamIdsByUser.get(uid) ?? []), team.id])
+    }
+  }
+  const filteredBackendMembers = backendMembers.map((member) => ({
+    ...member,
+    teamIds: teamIdsByUser.get(member.userId) ?? member.teamIds,
+    roleIds: backendRoleIdsByUser[member.userId] ?? [],
+  }))
   const users = backendMode
-    ? backendProfiles.map((member) => ({ ...member, roleIds: backendRoleIdsByUser[member.uid] ?? [] })) as User[]
+    ? filteredBackendMembers as User[]
     : firestoreUsers
   const loading = backendMode ? backendLoading : firestoreLoading
-  const error = backendMode ? (backendSearchError ? new Error(backendSearchError) : null) : firestoreError
-  const hasMore = backendMode ? false : firestoreHasMore
+  const error = backendMode ? (backendError ? new Error(backendError) : null) : firestoreError
+  const hasMore = backendMode ? !backendLast : firestoreHasMore
+  const loadingMore = backendMode ? backendLoadingMore : firestoreLoadingMore
+
+  async function loadMoreMembers() {
+    const token = localStorage.getItem('es_access_token')
+    if (!token || backendLast || backendLoadingMore) return
+    setBackendLoadingMore(true)
+    setBackendError(null)
+    try {
+      const authenticatedUser = firebaseUser ? { userId: firebaseUser.uid, displayName: profile?.displayName, email: profile?.email ?? firebaseUser.email ?? '' } : undefined
+      const page = await listBackendMembers(token, { page: backendPage + 1, size: 20, searchQuery: debouncedSearch, authenticatedUser })
+      setBackendMembers((current) => {
+        const merged = new Map(current.map((member) => [member.userId, member]))
+        for (const member of page.members) {
+          const existing = merged.get(member.userId)
+          merged.set(member.userId, existing?.profileId ? { ...member, backendPrincipalId: member.backendPrincipalId ?? existing.backendPrincipalId } : member)
+        }
+        return [...merged.values()]
+      })
+      setBackendPage(page.page)
+      setBackendLast(page.last)
+      setBackendTotal(page.totalElements)
+    } catch (loadError) {
+      setBackendError(loadError instanceof Error ? loadError.message : 'Could not load more WMS members.')
+    } finally { setBackendLoadingMore(false) }
+  }
+
+  async function refreshBackendMembers(createdMember?: CreateMemberResult) {
+    const token = localStorage.getItem('es_access_token')
+    if (!token) return
+    const authenticatedUser = firebaseUser ? { userId: firebaseUser.uid, displayName: profile?.displayName, email: profile?.email ?? firebaseUser.email ?? '' } : undefined
+    try {
+      const page = await listBackendMembers(token, { page: 0, size: 20, searchQuery: debouncedSearch, authenticatedUser })
+      let members = page.members
+      if (createdMember) {
+        const createdRow = (await searchBackendProfiles(token, '', [createdMember.uid], authenticatedUser)).find((member) => member.userId === createdMember.uid)
+        if (createdRow && !members.some((member) => member.userId === createdRow.userId)) members = [...members, createdRow]
+        if (createdRow && createdMember.roleIds?.length) {
+          const roleIds = createdMember.roleIds.map((id) => String(backendRoles.find((role) => role.id === id)?.key ?? id))
+          setBackendRoleIdsByUser((current) => ({ ...current, [createdRow.userId]: roleIds }))
+        }
+      }
+      setBackendMembers(members)
+      setBackendPage(page.page)
+      setBackendLast(page.last)
+      setBackendTotal(page.totalElements + (createdMember && !page.members.some((member) => member.userId === createdMember.uid) ? 1 : 0))
+    } catch (error) {
+      setBackendError(error instanceof Error ? error.message : 'Member was created, but the list could not refresh.')
+    }
+  }
 
   function toggleReveal(uid: string) {
     setRevealed((prev) => {
@@ -316,25 +407,21 @@ export default function AdminMembers() {
       setRoleError(null)
       setSavingRoles(true)
       try {
-        const allowedIds = new Set(backendRoles.map((role) => String(role.key ?? role.id)))
-        if (nextRoleIds.some((roleId) => !allowedIds.has(roleId))) throw new Error('A selected role is no longer available in WMS. Reload the page and try again.')
-        const currentIds = backendRoleIdsByUser[uid] ?? []
-        await Promise.all([
-          ...nextRoleIds.filter((roleId) => !currentIds.includes(roleId)).map((roleId) => {
-            const role = backendRoles.find((item) => String(item.key ?? item.id) === roleId)
-            if (!role?.id) throw new Error('WMS did not return the saved role identifier.')
-            return setBackendCompanyRoleHolder(token, role.id, uid, true)
-          }),
-          ...currentIds.filter((roleId) => !nextRoleIds.includes(roleId)).map((roleId) => {
-            const role = backendRoles.find((item) => String(item.key ?? item.id) === roleId)
-            if (!role?.id) throw new Error('WMS did not return the saved role identifier.')
-            return setBackendCompanyRoleHolder(token, role.id, uid, false)
-          }),
-        ])
-        setBackendRoleIdsByUser((previous) => ({ ...previous, [uid]: nextRoleIds }))
+        const heldRoles = await replaceBackendMemberRoles(token, uid, nextRoleIds, backendRoles)
+        setBackendRoleIdsByUser((previous) => ({
+          ...previous,
+          [uid]: heldRoles.filter((role) => !role.everyone).map((role) => String(role.key ?? role.id)),
+        }))
         setEditing(null)
       } catch (saveError) {
-        setRoleError(saveError instanceof Error ? saveError.message : 'Could not update this member’s WMS roles.')
+        try {
+          const refreshed = await listBackendCompanyRoles(token, uid)
+          setBackendRoleIdsByUser((previous) => ({
+            ...previous,
+            [uid]: refreshed.filter((role) => !role.everyone).map((role) => String(role.key ?? role.id)),
+          }))
+        } catch { /* Keep the last known values while the partial change is reported. */ }
+        setRoleError(formatBackendRoleError(saveError))
       } finally {
         setSavingRoles(false)
       }
@@ -363,6 +450,27 @@ export default function AdminMembers() {
     setProfileError(null)
     setProfileSaving(true)
     try {
+      if (backendMode) {
+        const token = localStorage.getItem('es_access_token')
+        const target = backendMembers.find((member) => member.userId === uid)
+        if (!token) throw new Error('Your backend session has expired. Sign in again before editing this profile.')
+        if (!canEditProfiles) throw new Error('Your current WMS access does not allow profile editing.')
+        if (!target) throw new Error('Member is no longer loaded. Refresh the Members page and retry.')
+        if (target.profileId) {
+          const updated = await updateBackendProfile(token, target, { displayName, email })
+          const refreshed = (await searchBackendProfiles(token, '', [uid], { userId: firebaseUser?.uid ?? '', displayName: profile?.displayName, email: profile?.email ?? firebaseUser?.email ?? '' })).find((member) => member.userId === uid)
+          const nextProfile = refreshed ?? updated
+          if (nextProfile) setBackendMembers((current) => current.map((member) => member.userId === uid ? nextProfile : member))
+        } else {
+          await updateUMSUserName(token, uid, displayName.trim())
+          const identity = await getUMSUser(token, uid)
+          setBackendMembers((current) => current.map((member) => member.userId === uid
+            ? { ...member, displayName: identity.name?.trim() || displayName.trim(), email: member.email || identity.email || '' }
+            : member))
+        }
+        setProfileTarget(null)
+        return
+      }
       const updateProfile = httpsCallable<
         { uid: string; displayName: string; email: string },
         { uid: string; displayName: string; email: string }
@@ -383,7 +491,35 @@ export default function AdminMembers() {
 
   async function confirmStatusChange() {
     const target = statusTarget
-    if (!firebaseUser || !target) return
+    if (!target) return
+    if (backendMode) {
+      const token = localStorage.getItem('es_access_token')
+      if (!token || !canManageMembers) {
+        setStatusError('WMS principal status cannot be changed with the current permission or member data.')
+        return
+      }
+      const backendStatus = target.backendStatus === 'SUSPENDED' || target.backendStatus === 'DELETED' ? 'ACTIVE' : 'SUSPENDED'
+      setStatusError(null)
+      setStatusSaving(true)
+      try {
+        const profile = backendMembers.find((member) => member.userId === target.uid)
+        if (!profile) throw new Error('Member profile is no longer loaded. Refresh the Members page and retry.')
+        const principalId = profile.backendPrincipalId ?? (await resolveBackendPrincipal(token, {
+          externalSubject: profile.userId,
+          displayName: profile.displayName,
+          email: profile.email,
+        })).id
+        await patchBackendPrincipal(token, principalId, { status: backendStatus })
+        setBackendMembers((current) => current.map((member) => member.userId === target.uid
+          ? { ...member, backendPrincipalId: principalId, backendStatus }
+          : member))
+        setStatusTarget(null)
+      } catch (error) {
+        setStatusError(error instanceof Error ? error.message : 'Could not update the WMS principal status.')
+      } finally { setStatusSaving(false) }
+      return
+    }
+    if (!firebaseUser) return
     const nextStatus: 'active' | 'deactivated' =
       target.status === 'deactivated' ? 'active' : 'deactivated'
     setStatusError(null)
@@ -430,7 +566,7 @@ export default function AdminMembers() {
             ) : (
               <>
                 <span>
-                  Showing {users.length} user{users.length === 1 ? '' : 's'}
+                  Showing {backendMode ? backendTotal : users.length} user{(backendMode ? backendTotal : users.length) === 1 ? '' : 's'}
                   {hasMore ? '+' : ''}
                 </span>
                 {loading && (
@@ -443,16 +579,14 @@ export default function AdminMembers() {
             )}
           </p>
         </div>
-        <AdminActionBar memberCreationBlocked={backendMode} />
+        <AdminActionBar memberCreationBlocked={backendMode} onMemberCreated={(result) => { void refreshBackendMembers(result) }} />
       </div>
 
-      {backendMode && (
-        <p className="mb-4 rounded-lg border border-line bg-fill-1 px-4 py-3 text-sm text-fg-subtle">
-          Search by name or email to find UPS profiles. The connected APIs do not support member provisioning, profile editing, account deactivation, or temporary-password access.
-        </p>
-      )}
       {backendMode && roleError && (
         <p className="mb-4 rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-4 py-3 text-sm text-tone-danger-fg">Could not load WMS role assignments. {roleError}</p>
+      )}
+      {backendMode && backendError && backendMembers.length > 0 && (
+        <p role="alert" className="mb-4 rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-4 py-3 text-sm text-tone-danger-fg">Could not load all members. {backendError}</p>
       )}
 
       <div className="mb-4 flex items-center gap-3">
@@ -460,7 +594,7 @@ export default function AdminMembers() {
           value={search}
           onChange={setSearch}
           placeholder="Search members"
-          infoText={backendMode ? 'Searches UPS profiles by name or email.' : 'Matches member names that start with what you type. Search is case-insensitive.'}
+          infoText={backendMode ? 'Searches registered member profiles by name or email.' : 'Matches member names that start with what you type. Search is case-insensitive.'}
           className="flex-1 max-w-sm"
         />
       </div>
@@ -497,7 +631,7 @@ export default function AdminMembers() {
                     {debouncedSearch
                       ? 'No members match your search.'
                       : backendMode
-                        ? 'Enter a name or email to search available profiles.'
+                        ? 'No members found.'
                         : 'No members yet. Click "+ New Member" to provision one.'}
                   </td>
                 </tr>
@@ -506,7 +640,7 @@ export default function AdminMembers() {
                   const isSelf = firebaseUser?.uid === u.uid
                   const isRevealed = revealed.has(u.uid)
                   const isCopied = copiedId === u.uid
-                  const isDeactivated = u.status === 'deactivated'
+                  const isDeactivated = backendMode ? u.backendStatus === 'SUSPENDED' || u.backendStatus === 'DELETED' : u.status === 'deactivated'
                   // Only a super-admin may deactivate another super-admin; nobody
                   // may deactivate themselves.
                   const canManageThis =
@@ -552,7 +686,7 @@ export default function AdminMembers() {
                           )}
                         </div>
                       </td>
-                      <td className="px-6 py-4 text-fg-muted" title={backendMode ? 'Team memberships are not included in the UPS profile search response.' : undefined}>{backendMode ? '—' : (u.teamIds?.length ?? 0)}</td>
+                      <td className="px-6 py-4 text-fg-muted">{u.teamIds?.length ?? 0}</td>
                       <td className="px-6 py-4">
                         {backendMode ? (
                           <span className="text-fg-faint" title="Temporary credentials are not provided by the connected APIs">Unavailable</span>
@@ -620,14 +754,14 @@ export default function AdminMembers() {
                               {isDeactivated ? 'Reactivate' : 'Deactivate'}
                             </button>
                           ) : backendMode ? (
-                            <button type="button" disabled title="Account status changes are not available through the connected backend." className="inline-flex min-w-24 cursor-not-allowed items-center justify-center whitespace-nowrap rounded-md border border-line px-2.5 py-1.5 text-xs font-medium text-fg-faint opacity-50">Deactivate</button>
+                            <button type="button" disabled title="WMS principal status changes require the role_assign capability." className="inline-flex min-w-24 cursor-not-allowed items-center justify-center whitespace-nowrap rounded-md border border-line px-2.5 py-1.5 text-xs font-medium text-fg-faint opacity-50">Deactivate</button>
                           ) : null}
                           {canEditProfiles && !isSelf ? (
                             <button type="button" onClick={() => { setProfileError(null); setProfileTarget(u) }} className="inline-flex min-w-20 items-center justify-center whitespace-nowrap rounded-md border border-line bg-fill-2 px-2.5 py-1.5 text-xs font-medium text-fg-muted transition hover:bg-fill-4">
                               Edit profile
                             </button>
                           ) : backendMode && !isSelf ? (
-                            <button type="button" disabled title="Profile editing is not available through the connected backend." className="inline-flex min-w-20 cursor-not-allowed items-center justify-center whitespace-nowrap rounded-md border border-line px-2.5 py-1.5 text-xs font-medium text-fg-faint opacity-50">Edit profile</button>
+                            <button type="button" disabled title="Profile editing is not available with your current permission." className="inline-flex min-w-20 cursor-not-allowed items-center justify-center whitespace-nowrap rounded-md border border-line px-2.5 py-1.5 text-xs font-medium text-fg-faint opacity-50">Edit profile</button>
                           ) : null}
                         </div>
                       </td>
@@ -644,7 +778,7 @@ export default function AdminMembers() {
         <div className="mt-6 flex justify-center">
           <button
             type="button"
-            onClick={loadMore}
+            onClick={backendMode ? loadMoreMembers : loadMore}
             disabled={loadingMore}
             className="inline-flex items-center gap-2 rounded-lg border border-line bg-fill-2 px-4 py-2 text-sm font-medium text-fg-muted transition hover:bg-fill-4 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -663,7 +797,7 @@ export default function AdminMembers() {
       <RoleAssignModal
         open={Boolean(editing)}
         user={editing}
-        roles={hierarchyRoles}
+        roles={backendMode ? hierarchyRoles.filter((role) => !backendRoles.some((candidate) => candidate.everyone && (candidate.key === role.id || candidate.id === role.id))) : hierarchyRoles}
         saving={savingRoles}
         error={roleError}
         onClose={() => setEditing(null)}
@@ -674,6 +808,7 @@ export default function AdminMembers() {
         user={profileTarget}
         saving={profileSaving}
         error={profileError}
+        emailEditable={!backendMode || Boolean(profileTarget?.profileId)}
         onClose={() => { if (!profileSaving) setProfileTarget(null) }}
         onSave={saveProfile}
       />
@@ -684,14 +819,18 @@ export default function AdminMembers() {
           if (!statusSaving) setStatusTarget(null)
         }}
         title={
-          statusTarget?.status === 'deactivated'
+          (backendMode ? statusTarget?.backendStatus === 'SUSPENDED' || statusTarget?.backendStatus === 'DELETED' : statusTarget?.status === 'deactivated')
             ? `Reactivate ${statusTarget?.displayName}?`
             : `Deactivate ${statusTarget?.displayName ?? ''}?`
         }
         description={
-          statusTarget?.status === 'deactivated'
-            ? 'They will be able to sign in and use the portal again.'
-            : 'They will be signed out immediately and blocked from signing in until an admin reactivates them.'
+          (backendMode ? statusTarget?.backendStatus === 'SUSPENDED' || statusTarget?.backendStatus === 'DELETED' : statusTarget?.status === 'deactivated')
+            ? backendMode
+              ? 'This updates the WMS principal status to ACTIVE. UMS account status is managed separately.'
+              : 'They will be able to sign in and use the portal again.'
+            : backendMode
+              ? 'This suspends the WMS principal. It does not change UMS login credentials.'
+              : 'They will be signed out immediately and blocked from signing in until an admin reactivates them.'
         }
         closeOnBackdrop={!statusSaving}
       >
@@ -714,14 +853,14 @@ export default function AdminMembers() {
             onClick={confirmStatusChange}
             disabled={statusSaving}
             className={
-              statusTarget?.status === 'deactivated'
+              (backendMode ? statusTarget?.backendStatus === 'SUSPENDED' || statusTarget?.backendStatus === 'DELETED' : statusTarget?.status === 'deactivated')
                 ? 'flex-1 rounded-lg bg-brand-gradient px-4 py-2.5 text-sm font-medium text-white shadow-md shadow-purple-900/30 transition hover-brand-gradient disabled:opacity-60'
                 : 'flex-1 rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-4 py-2.5 text-sm font-medium text-tone-danger-fg transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60'
             }
           >
             {statusSaving
               ? 'Saving…'
-              : statusTarget?.status === 'deactivated'
+            : (backendMode ? statusTarget?.backendStatus === 'SUSPENDED' || statusTarget?.backendStatus === 'DELETED' : statusTarget?.status === 'deactivated')
                 ? 'Reactivate'
                 : 'Deactivate'}
           </button>

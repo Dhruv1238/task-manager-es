@@ -205,9 +205,13 @@ export default function TaskDetailContent({ task, onBackendMutation }: Props) {
     () => teams.find((t) => t.id === task.teamId) ?? null,
     [teams, task.teamId],
   )
+  const canAssignTask = taskPerms.can('item_assign')
   const assigneeProfileIdsKey = Array.from(new Set([
-    ...(team ? [team.leadId, ...team.memberIds] : []),
     task.assigneeId ?? '',
+    task.reviewerId ?? '',
+    task.createdBy ?? '',
+    ...(team && canAssignTask ? [team.leadId, ...team.memberIds] : []),
+    ...(team && !task.assigneeId ? [team.leadId] : []),
   ].filter(Boolean))).sort().join('\u0000')
 
   useEffect(() => {
@@ -231,8 +235,14 @@ export default function TaskDetailContent({ task, onBackendMutation }: Props) {
   const isCreator = user?.uid === task.createdBy
   // Editing title/description + managing attachments: the creator, the assignee,
   // and anyone with project/team update rights.
-  const canEdit = isAdmin || isProjectOwner || isTeamLead || isAssignee || isCreator
-  const canAddSubtask = isAdmin || isProjectOwner || isTeamLead
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
+  const canEdit = backendMode
+    ? taskPerms.can('item_update')
+    : isAdmin || isProjectOwner || isTeamLead || isAssignee || isCreator
+  const canChangeStatus = backendMode ? taskPerms.can('item_transition') : canEdit
+  const canAssign = backendMode ? canAssignTask : canEdit
+  const canDelete = backendMode ? taskPerms.can('item_delete') : false
+  const canAddSubtask = backendMode ? taskPerms.can('item_create') : isAdmin || isProjectOwner || isTeamLead
 
   const kind = effectiveKind(task)
   // With hierarchy on, whether a task can have children depends on its tier
@@ -302,7 +312,7 @@ export default function TaskDetailContent({ task, onBackendMutation }: Props) {
 
   async function handleDeleteTask() {
     const token = localStorage.getItem('es_access_token')
-    if (!token || !window.confirm('Delete this task? This cannot be undone.')) return
+    if (!token || !canDelete || !window.confirm('Delete this task? This cannot be undone.')) return
     try {
       const version = (task as Task & { version?: number }).version
       if (version == null) throw new Error('Task version is missing. Reload the task and try again.')
@@ -328,6 +338,7 @@ export default function TaskDetailContent({ task, onBackendMutation }: Props) {
     task.subtaskCount != null ? ratio.total : subtasks.filter((s) => countsForProgress(s.status)).length
 
   async function handleStatusChange(next: TaskStatus) {
+    if (backendMode && !taskPerms.can('item_transition')) return
     // Entering the review pipeline (in_review, or in_uat under the tech set) is
     // a structured transition — open the modal so the user picks a reviewer
     // (and optionally writes notes). Modal commits the write. Without this, a
@@ -385,6 +396,7 @@ export default function TaskDetailContent({ task, onBackendMutation }: Props) {
     assigneeId: string | null
     assigneeName: string | null
   }) {
+    if (backendMode && !taskPerms.can('item_assign')) return
     if (!user || !profile) return
     setStatusError(null)
     try {
@@ -510,7 +522,7 @@ export default function TaskDetailContent({ task, onBackendMutation }: Props) {
           <StatusMenu
             value={task.status}
             onChange={handleStatusChange}
-            disabled={!canEdit}
+            disabled={!canChangeStatus}
             disabledStatuses={isBlocked ? ['done'] : undefined}
             disabledHint={blockerHint}
           />
@@ -523,13 +535,11 @@ export default function TaskDetailContent({ task, onBackendMutation }: Props) {
             profileLoading={teamsLoading || usersLoading}
             profileError={teamsError ?? usersError}
             onChange={handleAssigneeChange}
-            disabled={!canEdit}
+            disabled={!canAssign}
           />
         </HeaderField>
-        {/* Not gated by canEdit: anyone viewing the task may estimate it;
-            every change is audited and shows in Activity. */}
         <HeaderField label="Estimate">
-          <EstimateControl task={task} onBackendMutation={onBackendMutation} />
+          <EstimateControl task={task} onBackendMutation={onBackendMutation} disabled={backendMode && !taskPerms.can('item_estimate')} />
         </HeaderField>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {canEdit && !editing && (
@@ -675,7 +685,7 @@ export default function TaskDetailContent({ task, onBackendMutation }: Props) {
             </div>
           )}
           <div className="flex gap-2">
-            {localStorage.getItem('es_access_token') && <button type="button" onClick={() => void handleDeleteTask()} disabled={savingEdit} className="mr-auto rounded-md border border-tone-danger-bd bg-tone-danger-bg px-4 py-2 text-xs font-medium text-tone-danger-fg transition hover:opacity-90 disabled:opacity-60">Delete task</button>}
+            {canDelete && <button type="button" onClick={() => void handleDeleteTask()} disabled={savingEdit} className="mr-auto rounded-md border border-tone-danger-bd bg-tone-danger-bg px-4 py-2 text-xs font-medium text-tone-danger-fg transition hover:opacity-90 disabled:opacity-60">Delete task</button>}
             <button
               type="button"
               onClick={() => setEditing(false)}
@@ -755,12 +765,13 @@ export default function TaskDetailContent({ task, onBackendMutation }: Props) {
         projectId={task.projectId}
         attachments={task.attachments ?? []}
         canEdit={canEdit}
+        canView={backendMode ? taskPerms.can('item_view') : true}
       />
 
       {/* Entries logged while the flag was on stay visible after it goes off —
           the section just drops its composer and row controls. */}
       {(timeTrackingOn || (task.timeSpentMinutes ?? 0) > 0) && (
-        <TimeTrackingSection task={task} canLog={timeTrackingOn} users={userById} />
+        <TimeTrackingSection task={task} canLog={timeTrackingOn && (!backendMode || taskPerms.can('timelog_write'))} canViewEntries={!backendMode || taskPerms.can('timelog_write')} users={userById} onResolveUsers={getUsersByIds} />
       )}
 
       <CommentsSection
@@ -768,6 +779,9 @@ export default function TaskDetailContent({ task, onBackendMutation }: Props) {
         users={userById}
         projectId={task.projectId}
         taskTitle={task.title}
+        canView={!backendMode || taskPerms.can('item_view')}
+        canComment={!backendMode || taskPerms.can('comment_create')}
+        onResolveUsers={getUsersByIds}
       />
 
       <TaskActivitySection taskId={task.id} />

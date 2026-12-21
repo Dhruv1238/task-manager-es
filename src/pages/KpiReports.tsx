@@ -1,13 +1,22 @@
 import { useState } from 'react'
 import { useKpiMetrics } from '../hooks/useKpiMetrics'
+import { useTenderKpiReport } from '../hooks/useTenderKpiReport'
+import BackendTenderKpiTiles from '../components/charts/BackendTenderKpiTiles'
 import { monthLabel } from '../lib/kpi/format'
 import KpiDefinitions from '../components/charts/KpiDefinitions'
 import KpiHeadlineTiles from '../components/charts/KpiHeadlineTiles'
 import KpiPageHeader from '../components/charts/KpiPageHeader'
 import TrendLine from '../components/charts/TrendLine'
 import TeamFlowBars from '../components/charts/TeamFlowBars'
+import { hasBackendCapability } from '../lib/backendPermissions'
+import { useAuth } from '../contexts/AuthContext'
+import { mapBackendTenderKpiCharts } from '../lib/kpi/backendReportMapping'
 
 export default function KpiReports() {
+  return localStorage.getItem('es_access_token') ? <BackendKpiReports /> : <FirebaseKpiReports />
+}
+
+function FirebaseKpiReports() {
   // Demo mode swaps every metric input for the deterministic in-memory dataset
   // (lib/kpi/demoData) — same compute pipeline, no Firestore writes. For
   // walking an audience through the metrics before real data accumulates.
@@ -159,6 +168,38 @@ export default function KpiReports() {
           project with no team attached counts toward no bar.
         </li>
       </KpiDefinitions>
+    </main>
+  )
+}
+
+function BackendKpiReports() {
+  const { backendAccess } = useAuth()
+  const canView = hasBackendCapability(backendAccess, 'report_view') || hasBackendCapability(backendAccess, 'app:app_work:report_view')
+  const [onTimeMonth, setOnTimeMonth] = useState('')
+  const [rosterMonth, setRosterMonth] = useState('')
+  const { report, roster, loading, error } = useTenderKpiReport({ onTimeMonth: onTimeMonth || undefined, rosterMonth: rosterMonth || undefined })
+  const charts = report ? mapBackendTenderKpiCharts(report) : null
+  return (
+    <main className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      <KpiPageHeader title="KPI Reports" description="Operational tender KPIs supplied by WMS." demoMode={false} onToggleDemo={() => undefined} showDemoToggle={false} />
+      {!canView ? <p role="alert" className="rounded-xl border border-line bg-card p-4 text-sm text-fg-muted">You do not have permission to view reports.</p> : loading && !report ? <p role="status" className="text-sm text-fg-subtle">Loading KPI report…</p> : error && !report ? <p role="alert" className="rounded-xl border border-line bg-card p-4 text-sm text-fg-muted">{error}</p> : report ? <>
+        {error && <p role="alert" className="mb-4 rounded-xl border border-line bg-card p-3 text-sm text-fg-muted">{error}</p>}
+        <p className="mb-5 text-sm text-fg-muted">{report.projects ?? 0} projects in the report scope{report.zone ?? report.metaData?.report?.zone ? ` · ${report.zone ?? report.metaData?.report?.zone}` : ''}.</p>
+        <BackendTenderKpiTiles report={report} roster={roster} onTimeMonth={onTimeMonth} onTimeMonthChange={setOnTimeMonth} rosterMonth={rosterMonth} rosterMonthChange={setRosterMonth} />
+        <div className="grid gap-4 lg:grid-cols-2">
+          <TrendLine title="Cycle-time reduction" subtitle="WMS median days by cohort quarter" data={charts?.cycleTime ?? []} valueSuffix=" d" reference={report.tiles.cycleTime.firstMedianDays == null ? undefined : { value: report.tiles.cycleTime.firstMedianDays, label: 'baseline' }} />
+          <TrendLine title="On-time submission rate" subtitle="WMS percentage by submission month" data={charts?.onTime ?? []} percent percentIsWhole />
+          <TrendLine title="Throughput per head" subtitle="WMS projects closed per active person" data={charts?.throughput ?? []} />
+          <TrendLine title="Rework rate trend" subtitle="WMS average rounds by quarter" data={charts?.rework ?? []} />
+          <TrendLine title="Win rate" subtitle="WMS percentage by decision quarter" data={charts?.winRate ?? []} percent percentIsWhole />
+          {report.tiles.activeUsers && <TrendLine title="Active users trend" subtitle="WMS active-user percentage by month" data={charts?.activeUsers ?? []} percent percentIsWhole />}
+          <TeamFlowBars data={charts?.teamFlow ?? []} percentIsWhole className="lg:col-span-2" />
+        </div>
+        <KpiDefinitions>
+          <li>All metric values, rates, labels, and calculations shown here are returned by the WMS tender KPI report. The frontend formats the response and does not recalculate the KPI formulas.</li>
+          <li>The active-user tile and roster are shown only when WMS returns those fields for this caller.</li>
+        </KpiDefinitions>
+      </> : null}
     </main>
   )
 }

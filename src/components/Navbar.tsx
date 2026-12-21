@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
-// RELEASE(kpi-reports): uncomment with the KPI Reports navbar entries below.
-// import { TrendingUp } from 'lucide-react'
 import Logo from './Logo'
 import { lazy, Suspense } from 'react'
 import ThemeToggle from './ThemeToggle'
@@ -20,6 +18,7 @@ const SandboxIdentityPill = __IS_SANDBOX__
   : null
 import { useAuth } from '../contexts/AuthContext'
 import { usePermissions } from '../hooks/usePermissions'
+import { hasBackendCapability } from '../lib/backendPermissions'
 
 const APP_NAME = 'HIVE'
 
@@ -43,18 +42,23 @@ const mobileLinkCls = ({ isActive }: { isActive: boolean }) =>
   }`
 
 export default function Navbar() {
-  const { user, profile, signOut } = useAuth()
+  const { user, profile, signOut, backendAccess } = useAuth()
   const { isSuperAdmin, can } = usePermissions()
   // Nav links mirror the route guards: the Role-Hierarchy module grid governs
   // access, with super_admin as the always-pass baseline.
-  const canViewMembers = isSuperAdmin || can('members', 'view')
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
+  const canViewMembers = backendMode
+    ? hasBackendCapability(backendAccess, 'role_assign')
+    : isSuperAdmin || can('members', 'view')
   const canViewReports = isSuperAdmin || can('reports', 'view')
   const canViewWorkload = isSuperAdmin || can('workload', 'view')
   // Member Tasks is admitted by either grant (App.tsx) — Workload cards link there.
   const canViewMemberTasks = canViewReports || canViewWorkload
-  // RELEASE(kpi-reports): uncomment with the KPI Reports navbar entries below.
-  // const canViewKpiReports = isSuperAdmin || can('kpi_reports', 'view')
+  const canViewKpiReports = backendMode
+    ? hasBackendCapability(backendAccess, 'report_view')
+    : isSuperAdmin
   const canViewSettings = isSuperAdmin || can('settings', 'view')
+  const canViewTeams = !localStorage.getItem('es_access_token') || can('teams', 'view')
   const timeTrackingOn = useFeature('timeTracking')
   const [mobileOpen, setMobileOpen] = useState(false)
   const location = useLocation()
@@ -71,6 +75,7 @@ export default function Navbar() {
     // Flag-gated as well as permission-gated: no point advertising a report
     // that has nothing in it until an admin turns time tracking on.
     canViewReports && timeTrackingOn && { to: '/admin/time', label: 'Time Report' },
+    canViewKpiReports && { to: '/admin/reports', label: 'KPI Reports' },
     canViewSettings && { to: '/admin/config', label: 'Configuration' },
   ].filter(Boolean) as AdminNavItem[]
 
@@ -131,12 +136,7 @@ export default function Navbar() {
               <NavLink to="/projects" className={navLinkCls}>
                 Projects
               </NavLink>
-              <NavLink to="/teams" className={navLinkCls}>
-                Teams
-              </NavLink>
-              {/* RELEASE(kpi-reports): to restore the KPI Reports entry, add
-                  `canViewKpiReports && { to: '/admin/reports', label: 'KPI Reports' }`
-                  to the `adminItems` array above and restore the flag. */}
+              {canViewTeams && <NavLink to="/teams" className={navLinkCls}>Teams</NavLink>}
               {adminItems.length > 0 && <NavbarAdminMenu items={adminItems} />}
             </nav>
           )}
@@ -242,9 +242,7 @@ export default function Navbar() {
               <NavLink to="/projects" className={mobileLinkCls}>
                 Projects
               </NavLink>
-              <NavLink to="/teams" className={mobileLinkCls}>
-                Teams
-              </NavLink>
+              {canViewTeams && <NavLink to="/teams" className={mobileLinkCls}>Teams</NavLink>}
               {canViewMembers && (
                 <NavLink to="/admin/members" className={mobileLinkCls}>
                   Members
@@ -270,13 +268,11 @@ export default function Navbar() {
                   Time Report
                 </NavLink>
               )}
-              {/* RELEASE(kpi-reports): uncomment to restore the mobile entry.
               {canViewKpiReports && (
                 <NavLink to="/admin/reports" className={mobileLinkCls}>
                   KPI Reports
                 </NavLink>
               )}
-              */}
               {canViewSettings && (
                 <NavLink
                   to="/admin/config"

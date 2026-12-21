@@ -13,6 +13,7 @@ interface Props {
   projectId: string
   attachments: Attachment[]
   canEdit: boolean
+  canView?: boolean
 }
 
 const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024 * 1024 // 2 GB per file
@@ -23,6 +24,7 @@ export default function TaskAttachmentsSection({
   projectId,
   attachments,
   canEdit,
+  canView = true,
 }: Props) {
   const { user, profile } = useAuth()
   const [uploading, setUploading] = useState(false)
@@ -32,18 +34,19 @@ export default function TaskAttachmentsSection({
 
   useEffect(() => {
     const token = localStorage.getItem('es_access_token')
-    if (!token) return
+    if (!token || !canView) return
     let cancelled = false
     listBackendAttachments(token, taskId).then((rows) => {
       if (cancelled) return
       setBackendAttachments(rows)
     }).catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : 'Could not load attachments') })
     return () => { cancelled = true }
-  }, [taskId])
+  }, [taskId, canView])
   const visibleAttachments = backendAttachments ?? attachments
 
   async function openAttachment(attachment: Attachment) {
     const token = localStorage.getItem('es_access_token')
+    if (token && !canView) return
     if (!token) { window.open(attachment.url, '_blank', 'noopener,noreferrer'); return }
     try {
       const url = await getBackendAttachmentDownload(token, attachment.id)

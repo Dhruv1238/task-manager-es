@@ -114,7 +114,8 @@ function BoardViewCard() {
 
 export default function Home() {
   const { profile, effectiveProfile } = useAuth()
-  const { isSuperAdmin, isAdmin } = usePermissions()
+  const { isSuperAdmin, isAdmin, can } = usePermissions()
+  const canViewTeams = !localStorage.getItem('es_access_token') || can('teams', 'view')
   // In sandbox builds, `effectiveProfile` reflects the persona the visitor is
   // acting as (or themselves when no persona is active). Welcome copy + the
   // header context should mirror that so persona switching is visible across
@@ -206,7 +207,7 @@ export default function Home() {
           }
           cta="Open Projects"
         />
-        <HomeCard
+        {canViewTeams && <HomeCard
           to="/teams"
           eyebrow="Organization"
           title="Teams"
@@ -216,7 +217,7 @@ export default function Home() {
               : 'See the teams you belong to, your teammates, and the projects each team owns.'
           }
           cta="Open Teams"
-        />
+        />}
         <BoardViewCard />
         {isAdmin && (
           <HomeCard

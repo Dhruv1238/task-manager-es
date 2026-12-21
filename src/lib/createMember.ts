@@ -6,6 +6,8 @@ export interface CreateMemberResult {
   email: string
   tempPassword: string | null
   reusedAccount: boolean
+  displayName?: string
+  roleIds?: string[]
 }
 
 export function generateTempPassword(): string {

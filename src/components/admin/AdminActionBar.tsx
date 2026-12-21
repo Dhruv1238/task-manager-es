@@ -6,14 +6,18 @@ import NewMemberModal from './NewMemberModal'
 import NewProjectModal from './NewProjectModal'
 import NewTeamModal from './NewTeamModal'
 import { usePermissions } from '../../hooks/usePermissions'
+import { hasBackendCapability } from '../../lib/backendPermissions'
+import type { CreateMemberResult } from '../../lib/createMember'
 
 interface Props {
   className?: string
   memberCreationBlocked?: boolean
+  onMemberCreated?: (result: CreateMemberResult) => void
 }
 
-export default function AdminActionBar({ className = '', memberCreationBlocked = false }: Props) {
-  const { user } = useAuth()
+export default function AdminActionBar({ className = '', memberCreationBlocked = false, onMemberCreated }: Props) {
+  const { user, backendAccess } = useAuth()
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
   const createLabel = useCreateProjectLabel()
   const [newMemberOpen, setNewMemberOpen] = useState(false)
   const [newTeamOpen, setNewTeamOpen] = useState(false)
@@ -25,7 +29,9 @@ export default function AdminActionBar({ className = '', memberCreationBlocked =
   const { isAdmin, isSuperAdmin, can } = usePermissions()
   const canCreateProject = isSuperAdmin || can('projects', 'create')
   const canCreateTeam = isAdmin || can('teams', 'create')
-  const canCreateMember = isAdmin || can('members', 'create')
+  const canCreateMember = backendMode
+    ? hasBackendCapability(backendAccess, 'role_assign')
+    : isAdmin || can('members', 'create')
   if (!canCreateProject && !canCreateTeam && !canCreateMember && !memberCreationBlocked) return null
 
   const secondaryBtn =
@@ -71,7 +77,7 @@ export default function AdminActionBar({ className = '', memberCreationBlocked =
           </button>
         )}
         {memberCreationBlocked && !canCreateMember && (
-          <button type="button" disabled title="Member provisioning is not available through the connected backend." className={`${secondaryBtn} cursor-not-allowed opacity-50`}>
+          <button type="button" disabled title="Member creation requires the WMS role assignment capability." className={`${secondaryBtn} cursor-not-allowed opacity-50`}>
             + New Member
           </button>
         )}
@@ -99,7 +105,7 @@ export default function AdminActionBar({ className = '', memberCreationBlocked =
         </div>
       )}
 
-      <NewMemberModal open={newMemberOpen} onClose={() => setNewMemberOpen(false)} />
+      <NewMemberModal open={newMemberOpen} onClose={() => setNewMemberOpen(false)} onBackendCreated={onMemberCreated} />
       <NewTeamModal open={newTeamOpen} onClose={() => setNewTeamOpen(false)} />
       <NewProjectModal open={newProjectOpen} onClose={() => setNewProjectOpen(false)} />
     </>

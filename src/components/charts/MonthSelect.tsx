@@ -7,11 +7,13 @@ export default function MonthSelect({
   months,
   onChange,
   label,
+  backendLabels = false,
 }: {
   value: string
   months: string[]
   onChange: (month: string) => void
   label: string
+  backendLabels?: boolean
 }) {
   return (
     <select
@@ -22,7 +24,7 @@ export default function MonthSelect({
     >
       {months.map((m) => (
         <option key={m} value={m} className="bg-overlay">
-          {monthLabel(m)}
+          {backendLabels ? m : monthLabel(m)}
         </option>
       ))}
     </select>

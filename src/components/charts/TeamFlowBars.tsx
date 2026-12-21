@@ -13,7 +13,7 @@ import ChartCard from './ChartCard'
 export interface TeamFlowDatum {
   teamId: string
   teamName: string
-  efficiency: number // 0..1
+  efficiency: number // 0..1 in Firebase mode; WMS values are 0..100.
   // Raw totals behind the ratio, so the tooltip can show the days as well as
   // the percentage.
   activeMs?: number
@@ -34,6 +34,7 @@ interface Props {
   title?: string
   subtitle?: string
   className?: string
+  percentIsWhole?: boolean
 }
 
 // Flow efficiency compared across teams → sorted horizontal bars (magnitude by
@@ -43,6 +44,7 @@ export default function TeamFlowBars({
   title = 'Team flow efficiency',
   subtitle,
   className,
+  percentIsWhole = false,
 }: Props) {
   const height = Math.max(160, data.length * 40)
   return (
@@ -62,10 +64,10 @@ export default function TeamFlowBars({
           <CartesianGrid stroke={GRID_COLOR} horizontal={false} />
           <XAxis
             type="number"
-            domain={[0, 1]}
+            domain={[0, percentIsWhole ? 100 : 1]}
             tick={AXIS_STYLE}
             stroke={GRID_COLOR}
-            tickFormatter={(v) => `${Math.round(v * 100)}%`}
+            tickFormatter={(v) => `${percentIsWhole ? Number(v).toFixed(1) : Math.round(v * 100)}%`}
           />
           <YAxis
             type="category"
@@ -81,7 +83,7 @@ export default function TeamFlowBars({
             cursor={{ fill: 'var(--color-line-subtle)' }}
             formatter={(value, _name, item) => {
               const d = item?.payload as TeamFlowDatum | undefined
-              const pctText = `${Math.round(Number(value) * 100)}%`
+              const pctText = `${percentIsWhole ? Number(value).toFixed(1) : Math.round(Number(value) * 100)}%`
               return [
                 d?.totalMs
                   ? `${pctText} · ${days(d.activeMs ?? 0)} active of ${days(d.totalMs)}`

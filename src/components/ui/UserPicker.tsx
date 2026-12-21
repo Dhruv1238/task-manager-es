@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { User } from '../../types/models'
 import { useAllUsers } from '../../hooks/useAllUsers'
 import { useAuth } from '../../contexts/AuthContext'
+import { hasBackendCapability } from '../../lib/backendPermissions'
 import NewMemberModal from '../admin/NewMemberModal'
 import type { CreateMemberResult } from '../../lib/createMember'
 
@@ -35,8 +36,29 @@ const APPROX_POPOVER_HEIGHT = 300
 const POPOVER_GAP = 8
 
 type PopoverPos =
-  | { mode: 'below'; top: number; left: number; width: number }
-  | { mode: 'above'; bottom: number; left: number; width: number }
+  | { mode: 'below'; top: number; left: number; width: number; maxHeight: number }
+  | { mode: 'above'; bottom: number; left: number; width: number; maxHeight: number }
+
+type PickerAnchorRect = Pick<DOMRect, 'left' | 'top' | 'bottom' | 'width'>
+
+export function calculateUserPickerPopoverPosition(
+  rect: PickerAnchorRect,
+  viewportWidth: number,
+  viewportHeight: number,
+): PopoverPos {
+  const viewportPadding = 12
+  const width = Math.min(Math.max(rect.width, 240), Math.max(0, viewportWidth - viewportPadding * 2))
+  const left = Math.max(viewportPadding, Math.min(rect.left, viewportWidth - width - viewportPadding))
+  const spaceBelow = Math.max(0, viewportHeight - rect.bottom - POPOVER_GAP - viewportPadding)
+  const spaceAbove = Math.max(0, rect.top - POPOVER_GAP - viewportPadding)
+  const flip = spaceBelow < APPROX_POPOVER_HEIGHT && spaceAbove > spaceBelow
+  const availableHeight = flip ? spaceAbove : spaceBelow
+  const maxHeight = Math.min(APPROX_POPOVER_HEIGHT, availableHeight)
+
+  return flip
+    ? { mode: 'above', bottom: viewportHeight - rect.top, left, width, maxHeight }
+    : { mode: 'below', top: rect.bottom, left, width, maxHeight }
+}
 
 function initialsFor(u: User): string {
   const src = u.displayName || u.email || '?'
@@ -59,10 +81,12 @@ function Avatar({ user, size = 24 }: { user: User; size?: number }) {
 export default function UserPicker(props: Props) {
   const { placeholder, excludeUids = [], includeUids, allowCreate = false, id } = props
   const { users, loading: usersLoading, searchError, searchUsers, getUsersByIds } = useAllUsers()
-  const { profile } = useAuth()
+  const { profile, backendAccess } = useAuth()
   const backendMode = Boolean(localStorage.getItem('es_access_token'))
   const includeUidsKey = includeUids?.join('\u0000')
-  const canCreate = allowCreate && !backendMode && (profile?.globalRole === 'admin' || profile?.globalRole === 'super_admin')
+  const canCreate = allowCreate && (backendMode
+    ? hasBackendCapability(backendAccess, 'role_assign')
+    : profile?.globalRole === 'admin' || profile?.globalRole === 'super_admin')
 
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -75,7 +99,7 @@ export default function UserPicker(props: Props) {
     if (selectedIds.length) void getUsersByIds(selectedIds)
   }, [props.mode, props.value, getUsersByIds])
 
-  const triggerRef = useRef<HTMLButtonElement>(null)
+  const triggerRef = useRef<HTMLDivElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
 
@@ -88,24 +112,7 @@ export default function UserPicker(props: Props) {
       const t = triggerRef.current
       if (!t) return
       const r = t.getBoundingClientRect()
-      const spaceBelow = window.innerHeight - r.bottom
-      const spaceAbove = r.top
-      const flip = spaceBelow < APPROX_POPOVER_HEIGHT + POPOVER_GAP && spaceAbove > spaceBelow
-      if (flip) {
-        setPos({
-          mode: 'above',
-          bottom: window.innerHeight - r.top,
-          left: r.left,
-          width: r.width,
-        })
-      } else {
-        setPos({
-          mode: 'below',
-          top: r.bottom,
-          left: r.left,
-          width: r.width,
-        })
-      }
+      setPos(calculateUserPickerPopoverPosition(r, window.innerWidth, window.innerHeight))
     }
     measure()
     window.addEventListener('resize', measure)
@@ -209,7 +216,9 @@ export default function UserPicker(props: Props) {
     position: 'fixed',
     left: pos?.left,
     width: pos?.width,
-    zIndex: 60,
+    maxWidth: 'calc(100vw - 24px)',
+    maxHeight: pos?.maxHeight,
+    zIndex: 80,
     ...(pos?.mode === 'above'
       ? { bottom: pos.bottom + POPOVER_GAP }
       : pos?.mode === 'below'
@@ -220,11 +229,10 @@ export default function UserPicker(props: Props) {
   return (
     <>
       <div className="relative">
-        <div className={triggerCls}>
+        <div ref={triggerRef} className={triggerCls}>
           {props.mode === 'single' ? (
             <button
               id={id}
-              ref={triggerRef}
               type="button"
               onClick={() => setOpen((o) => !o)}
               aria-haspopup="listbox"
@@ -250,7 +258,6 @@ export default function UserPicker(props: Props) {
                 {selectedMulti.length === 0 ? (
                   <button
                     id={id}
-                    ref={triggerRef}
                     type="button"
                     onClick={() => setOpen((o) => !o)}
                     aria-haspopup="listbox"
@@ -287,7 +294,6 @@ export default function UserPicker(props: Props) {
               {selectedMulti.length > 0 && (
                 <button
                   id={id}
-                  ref={triggerRef}
                   type="button"
                   onClick={() => setOpen((o) => !o)}
                   aria-label="Open user list"
@@ -339,7 +345,7 @@ export default function UserPicker(props: Props) {
                 className="w-full rounded-md bg-fill-2 px-3 py-2 text-sm text-fg placeholder:text-fg-faint outline-none focus:bg-fill-3 focus:ring-2 focus:ring-brand-ring"
               />
             </div>
-            <div className="max-h-44 overflow-y-auto py-1">
+            <div className="min-h-0 flex-1 overflow-y-auto py-1">
               {usersLoading ? (
                 <div role="status" className="px-4 py-6 text-center text-sm text-fg-subtle">Loading users…</div>
               ) : searchError && includeUidsKey !== '' ? (

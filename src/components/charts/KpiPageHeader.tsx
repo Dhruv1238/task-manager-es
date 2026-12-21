@@ -15,12 +15,14 @@ export default function KpiPageHeader({
   demoMode,
   onToggleDemo,
   onPrint,
+  showDemoToggle = true,
 }: {
   title: string
   description: ReactNode
   demoMode: boolean
   onToggleDemo: () => void
   onPrint?: () => void
+  showDemoToggle?: boolean
 }) {
   return (
     <>
@@ -41,7 +43,7 @@ export default function KpiPageHeader({
               Print / PDF
             </button>
           )}
-          <button
+          {showDemoToggle && <button
             type="button"
             onClick={onToggleDemo}
             className={
@@ -51,7 +53,7 @@ export default function KpiPageHeader({
             }
           >
             {demoMode ? 'Exit demo data' : 'Populate demo data'}
-          </button>
+          </button>}
         </div>
       </div>
 

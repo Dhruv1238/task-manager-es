@@ -3,6 +3,8 @@ import { FirebaseError } from 'firebase/app'
 import Modal from '../ui/Modal'
 import { useAuth } from '../../contexts/AuthContext'
 import { useOrgStructure } from '../../contexts/AppConfigContext'
+import { hasBackendCapability } from '../../lib/backendPermissions'
+import { BackendHttpError, addUMSTenantMember, createUMSUser, invalidateBackendMemberDirectory, listBackendCompanyRoles, resolveBackendPrincipal, setBackendCompanyRoleHolder, type BackendCompanyRole } from '../../lib/backendApi'
 import {
   createMember,
   generateTempPassword,
@@ -14,6 +16,7 @@ interface Props {
   open: boolean
   onClose: () => void
   onCreated?: (result: CreateMemberResult) => void
+  onBackendCreated?: (result: CreateMemberResult) => void
 }
 
 function friendlyError(err: unknown): string {
@@ -39,11 +42,19 @@ function friendlyError(err: unknown): string {
   return err instanceof Error ? err.message : 'Something went wrong.'
 }
 
-export default function NewMemberModal({ open, onClose, onCreated }: Props) {
-  const { user, profile } = useAuth()
+export default function NewMemberModal({ open, onClose, onCreated, onBackendCreated }: Props) {
+  const { user, profile, backendAccess } = useAuth()
   const { isSuperAdmin } = usePermissions()
   const org = useOrgStructure()
-  const roles = useMemo(() => org.roleHierarchy ?? [], [org.roleHierarchy])
+  const [backendMode] = useState(() => Boolean(localStorage.getItem('es_access_token')))
+  const [backendRoles, setBackendRoles] = useState<BackendCompanyRole[]>([])
+  const [backendRolesLoading, setBackendRolesLoading] = useState(false)
+  const [pendingUserId, setPendingUserId] = useState<string | null>(null)
+  const [membershipAdded, setMembershipAdded] = useState(false)
+  const [principalResolved, setPrincipalResolved] = useState(false)
+  const roles = useMemo(() => backendMode
+    ? backendRoles.filter((role) => !role.everyone).map((role, index) => ({ id: role.id, label: role.name, description: role.description ?? '', level: index, order: index, moduleGrants: {} }))
+    : org.roleHierarchy ?? [], [backendMode, backendRoles, org.roleHierarchy])
   // The most basic role = lowest authority (highest level number, then order).
   const mostBasicId = useMemo(() => {
     const sorted = [...roles].sort((a, b) => b.level - a.level || b.order - a.order)
@@ -59,13 +70,13 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
 
   // Only super admins can adjust roles at creation; everyone else gets the
   // default basic role assigned silently.
-  const canPickRole = isSuperAdmin
+  const canAssignBackendRole = hasBackendCapability(backendAccess, 'role_assign')
+  const canPickRole = backendMode ? canAssignBackendRole : isSuperAdmin
 
   useEffect(() => {
     if (open) {
-      // Default to the most basic configured role.
-      setRoleIds(mostBasicId ? [mostBasicId] : [])
-    } else {
+      if (!pendingUserId) setRoleIds(!backendMode && mostBasicId ? [mostBasicId] : [])
+    } else if (!pendingUserId || result) {
       setEmail('')
       setDisplayName('')
       setRoleIds([])
@@ -73,16 +84,69 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
       setSubmitting(false)
       setResult(null)
       setCopied(false)
+      setBackendRoles([])
+      setPendingUserId(null)
+      setMembershipAdded(false)
+      setPrincipalResolved(false)
+    } else {
+      setError(null)
     }
-  }, [open, mostBasicId])
+  }, [open, mostBasicId, backendMode, pendingUserId, result])
+
+  useEffect(() => {
+    if (!open || !backendMode || !canAssignBackendRole) return
+    const token = localStorage.getItem('es_access_token')
+    if (!token) return
+    setBackendRolesLoading(true)
+    void listBackendCompanyRoles(token).then(setBackendRoles).catch((loadError) => {
+      setError(loadError instanceof Error ? loadError.message : 'Could not load WMS company roles.')
+    }).finally(() => setBackendRolesLoading(false))
+  }, [open, backendMode, canAssignBackendRole])
 
   async function handleSubmit() {
     if (!user) return
     setError(null)
     setSubmitting(true)
     try {
-      if (localStorage.getItem('es_access_token')) {
-        throw new Error('Member creation is not available through the current backend contract. Ask an administrator to provision the user in UMS first.')
+      const accessToken = localStorage.getItem('es_access_token')
+      if (backendMode || accessToken) {
+        if (!accessToken) throw new Error('Your backend session has expired. Sign in again before creating a member.')
+        if (!canAssignBackendRole) throw new Error('Your effective WMS permissions do not allow member and role assignment.')
+        if ((!roleIds.length && !backendRoles.some((role) => role.everyone)) || roleIds.some((id) => !backendRoles.some((role) => role.id === id && !role.everyone))) {
+          throw new Error('Select a saved WMS company role, or configure an automatic everyone role, before creating this member.')
+        }
+        const normalizedEmail = email.trim().toLowerCase()
+        let userId = pendingUserId
+        let created = true
+        if (!userId) {
+          let createdUser: Awaited<ReturnType<typeof createUMSUser>>
+          try {
+            createdUser = await createUMSUser(accessToken, { identifier: normalizedEmail, name: displayName.trim() })
+          } catch (createError) {
+            if (createError instanceof BackendHttpError && createError.status === 409) {
+              throw new Error('This UMS account already exists, but the response did not include its user ID. A user lookup-by-email API is required to safely continue.')
+            }
+            throw createError
+          }
+          userId = createdUser.id
+          created = createdUser.created !== false
+          setPendingUserId(userId)
+        }
+        if (!membershipAdded) {
+          await addUMSTenantMember(accessToken, normalizedEmail)
+          setMembershipAdded(true)
+        }
+        if (!principalResolved) {
+          await resolveBackendPrincipal(accessToken, { externalSubject: userId, displayName: displayName.trim(), email: normalizedEmail })
+          setPrincipalResolved(true)
+        }
+        for (const roleId of roleIds) await setBackendCompanyRoleHolder(accessToken, roleId, userId, true)
+        const backendResult: CreateMemberResult = { uid: userId, email: normalizedEmail, tempPassword: null, reusedAccount: !created, displayName: displayName.trim(), roleIds }
+        invalidateBackendMemberDirectory(accessToken)
+        setResult(backendResult)
+        onCreated?.(backendResult)
+        onBackendCreated?.(backendResult)
+        return
       }
       const tempPassword = generateTempPassword()
       const finalRoleIds = canPickRole ? roleIds : mostBasicId ? [mostBasicId] : []
@@ -120,19 +184,21 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
       title={result ? 'Member created' : 'New member'}
       description={
         result
-          ? result.reusedAccount
+          ? backendMode
+            ? 'The member can sign in using the workspace authentication flow.'
+            : result.reusedAccount
             ? 'The existing sign-in account is now linked to this workspace.'
             : 'Share these credentials with the user out-of-band.'
-          : 'Provision a new workspace account. A temporary password is generated automatically.'
+          : backendMode ? 'Add a member to this workspace.' : 'Provision a new workspace account. A temporary password is generated automatically.'
       }
-      closeOnBackdrop={!submitting}
+      closeOnBackdrop={!submitting && !pendingUserId}
     >
       {result ? (
         <div className="space-y-5">
           <div className="rounded-xl border border-line bg-card p-5">
             <div className="text-xs uppercase tracking-wider text-fg-subtle">Email</div>
             <div className="mt-1 font-mono text-sm text-fg">{result.email}</div>
-            {result.tempPassword ? (
+              {result.tempPassword ? (
               <>
                 <div className="mt-4 text-xs uppercase tracking-wider text-fg-subtle">
                   Temporary password
@@ -141,7 +207,9 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
               </>
             ) : (
               <p className="mt-4 text-sm text-fg-muted">
-                This account already exists. The member should sign in with their existing method, such as Continue with Google.
+                {result.reusedAccount
+                  ? 'This account already exists. The member can sign in with their existing method.'
+                  : 'The member can sign in using the workspace authentication flow.'}
               </p>
             )}
           </div>
@@ -153,7 +221,7 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
               disabled={!result.tempPassword}
               className="flex-1 rounded-lg border border-line bg-fill-2 px-4 py-3 text-sm font-medium text-fg-strong transition hover:bg-fill-4"
             >
-              {result.tempPassword ? (copied ? 'Copied!' : 'Copy credentials') : 'Existing account linked'}
+              {result.tempPassword ? (copied ? 'Copied!' : 'Copy credentials') : result.reusedAccount ? 'Existing account linked' : 'Member added'}
             </button>
             <button
               type="button"
@@ -212,7 +280,8 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
             />
           </div>
 
-          {canPickRole && roles.length > 0 && (
+          {backendRolesLoading && backendMode && <p role="status" className="text-xs text-fg-subtle">Loading WMS company rolesâ€¦</p>}
+          {canPickRole && (
             <div className="space-y-1.5">
               <label className="text-sm font-medium text-fg-muted">Roles</label>
               <div className="space-y-0.5 rounded-lg border border-line bg-fill-2 p-2">
@@ -238,7 +307,7 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
                   })}
               </div>
               <p className="text-xs text-fg-subtle">
-                New members get the most basic role by default. Higher roles grant more access.
+                {backendMode ? 'Select the saved company role to assign. Higher roles grant more access.' : 'New members get the most basic role by default. Higher roles grant more access.'}
               </p>
             </div>
           )}
@@ -263,7 +332,7 @@ export default function NewMemberModal({ open, onClose, onCreated }: Props) {
             </button>
             <button
               type="submit"
-              disabled={submitting || !email || !displayName}
+              disabled={submitting || backendRolesLoading || !email || !displayName || (backendMode && (!canAssignBackendRole || (!roleIds.length && !backendRoles.some((role) => role.everyone))))}
               className="flex-1 rounded-lg bg-brand-gradient px-4 py-3 text-sm font-medium text-white shadow-lg shadow-purple-900/40 transition hover-brand-gradient disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting ? (

@@ -1,5 +1,7 @@
 import { DEFAULT_MODULE_IDS, MODULE_LABELS } from '../../types/v2'
-import type { ModuleGrant, ModuleOp, RoleDef } from '../../types/v2'
+import type { ModuleOp, RoleDef } from '../../types/v2'
+import type { WmsCrudPermissionMap } from '../../lib/wmsRoleMapping'
+import { shouldInheritRolePermissions, updateRolePermissionGrant } from '../../lib/wmsRoleMapping'
 
 const OPS: ModuleOp[] = ['view', 'create', 'update', 'delete']
 const OP_LABEL: Record<ModuleOp, string> = { view: 'V', create: 'C', update: 'U', delete: 'D' }
@@ -14,30 +16,28 @@ interface Props {
   roles: RoleDef[]
   onChange: (roles: RoleDef[]) => void
   readOnly?: boolean
+  backendMode?: boolean
+  permissionKeys?: WmsCrudPermissionMap
 }
 
 // Layer-1 access matrix: rows = roles, columns grouped by module with four CRUD
-// toggles. A grant inherited from a lower-authority level renders checked-but-
+// toggles. Firebase mode retains inherited checked-but-locked grants; REST mode
+// displays only direct WMS permission keys. A grant inherited in Firebase mode
 // muted and locked (can't drop below the inherited floor) — additive override
 // only, matching the "higher level inherits lower levels' permissions" rule.
-export default function ModuleAccessGrid({ roles, onChange, readOnly }: Props) {
+export default function ModuleAccessGrid({ roles, onChange, readOnly, backendMode = false, permissionKeys }: Props) {
   const sorted = [...roles].sort((a, b) => a.level - b.level || a.order - b.order)
 
   // Inherited floor: any role at a STRICTLY lower authority (higher level number)
   // that grants this op gives it to roles above for free.
   function inherited(role: RoleDef, moduleId: string, op: ModuleOp): boolean {
-    return roles.some((r) => r.level > role.level && r.moduleGrants?.[moduleId]?.[op])
+    return roles.some((r) => shouldInheritRolePermissions(backendMode, role.level, r.level, Boolean(r.moduleGrants?.[moduleId]?.[op])))
   }
 
   function toggle(roleId: string, moduleId: string, op: ModuleOp, next: boolean) {
-    onChange(
-      roles.map((r) => {
-        if (r.id !== roleId) return r
-        const grant: ModuleGrant = { ...noGrant(), ...(r.moduleGrants?.[moduleId] ?? {}) }
-        grant[op] = next
-        return { ...r, moduleGrants: { ...r.moduleGrants, [moduleId]: grant } }
-      }),
-    )
+    onChange(roles.map((role) => role.id === roleId
+      ? updateRolePermissionGrant(role, moduleId, op, next, permissionKeys)
+      : role))
   }
 
   return (
@@ -59,11 +59,11 @@ export default function ModuleAccessGrid({ roles, onChange, readOnly }: Props) {
           </tr>
         </thead>
         <tbody>
-          {sorted.map((role) => (
+      {sorted.map((role) => (
             <tr key={role.id} className="border-b border-line-subtle last:border-0">
               <td className="sticky left-0 z-10 bg-card px-3 py-2 align-middle">
                 <div className="text-sm font-medium text-fg">{role.label}</div>
-                <div className="text-[10px] text-fg-faint">Level {role.level}</div>
+                <div className="text-[10px] text-fg-faint">{role.level > 0 ? `Level ${role.level}` : 'Unranked'}</div>
               </td>
               {DEFAULT_MODULE_IDS.map((m) => (
                 <td key={m} className="border-l border-line px-1 py-2">
@@ -72,22 +72,23 @@ export default function ModuleAccessGrid({ roles, onChange, readOnly }: Props) {
                       const own = role.moduleGrants?.[m]?.[op] ?? false
                       const inh = inherited(role, m, op)
                       const checked = own || inh
+                      const hasMapping = !backendMode || Boolean(permissionKeys?.[m]?.[op])
                       return (
                         <label
                           key={op}
-                          title={`${OP_TITLE[op]}${inh ? ' (inherited)' : ''}`}
+                          title={hasMapping ? `${OP_TITLE[op]}${inh ? ' (inherited)' : ''}` : `${OP_TITLE[op]} is unavailable: no WMS permission mapping`}
                           className="flex w-5 cursor-pointer flex-col items-center"
                         >
                           <span className="text-[8px] text-fg-faint">{OP_LABEL[op]}</span>
-                          <input
+                          {hasMapping ? <input
                             type="checkbox"
                             checked={checked}
-                            disabled={readOnly || inh}
+                            disabled={readOnly || inh || !hasMapping}
                             onChange={(e) => toggle(role.id, m, op, e.target.checked)}
                             className={`h-3.5 w-3.5 accent-[var(--color-brand)] ${
                               inh ? 'opacity-40' : ''
                             }`}
-                          />
+                          /> : <span aria-label={`${OP_TITLE[op]} unavailable`} className="text-xs text-fg-faint">—</span>}
                         </label>
                       )
                     })}
@@ -100,8 +101,4 @@ export default function ModuleAccessGrid({ roles, onChange, readOnly }: Props) {
       </table>
     </div>
   )
-}
-
-function noGrant(): ModuleGrant {
-  return { view: false, create: false, update: false, delete: false }
 }

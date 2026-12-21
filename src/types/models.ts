@@ -62,6 +62,12 @@ export type TeamRoleId = 'coordinator' | 'validator' | 'specialist'
 
 export interface User {
   uid: string
+  /** Internal WMS principal ID; use only for PATCH /principals/{id}. */
+  backendPrincipalId?: string
+  /** UPS profile row ID; distinct from the UMS user identity and WMS principal. */
+  profileId?: string
+  /** Original WMS lifecycle status when this user came from REST. */
+  backendStatus?: 'ACTIVE' | 'SUSPENDED' | 'DELETED' | string
   email: string
   displayName: string
   photoURL?: string
@@ -325,6 +331,7 @@ export interface Task {
   // timeSpentMinutes so the two compare directly. Written by setTaskEstimate
   // (audited as task.estimate_changed) and at creation / duplication.
   estimateMinutes?: number
+  points?: number | null
 
   attachments: Attachment[]
 
@@ -390,6 +397,7 @@ export interface TimeEntry {
   // lexicographically on the free single-field index.
   dateKey: string
   note?: string
+  billable?: boolean
   createdAt: Timestamp
   // Present only after an edit.
   updatedAt?: Timestamp

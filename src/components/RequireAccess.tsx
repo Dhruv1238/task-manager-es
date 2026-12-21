@@ -3,11 +3,13 @@ import { useAuth } from '../contexts/AuthContext'
 import { useAppConfigContext } from '../contexts/AppConfigContext'
 import { usePermissions } from '../hooks/usePermissions'
 import type { ModuleOp } from '../types/v2'
+import { hasBackendCapability } from '../lib/backendPermissions'
 
 interface Props {
   // One module id, or several: the route passes when ANY of them grants `op`.
   module: string | string[]
   op?: ModuleOp
+  backendPermission?: string
 }
 
 // Config-driven route guard. Admits a user when the Role-Hierarchy module grid
@@ -20,8 +22,8 @@ interface Props {
 // (persona-switched) profile in the sandbox, so impersonating a non-admin
 // correctly restricts access. Sits inside <ProtectedRoute>, so the user is
 // already authenticated.
-export default function RequireAccess({ module, op = 'view' }: Props) {
-  const { loading } = useAuth()
+export default function RequireAccess({ module, op = 'view', backendPermission }: Props) {
+  const { loading, backendAccess } = useAuth()
   const { bootLoaded } = useAppConfigContext()
   const { isSuperAdmin, can } = usePermissions()
 
@@ -36,6 +38,10 @@ export default function RequireAccess({ module, op = 'view' }: Props) {
   }
 
   const modules = Array.isArray(module) ? module : [module]
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
+  if (backendMode && backendPermission) {
+    return hasBackendCapability(backendAccess, backendPermission) ? <Outlet /> : <Navigate to="/" replace />
+  }
   if (isSuperAdmin || modules.some((m) => can(m, op))) return <Outlet />
   return <Navigate to="/" replace />
 }

@@ -5,6 +5,7 @@ import { auditActionLabel, dayTime, monthLabel } from '../../lib/kpi/format'
 import Avatar from '../ui/Avatar'
 import Modal from '../ui/Modal'
 import SearchInput from '../ui/SearchInput'
+import { buildBackendRosterCsv } from '../../lib/kpi/backendRosterCsv'
 
 type Segment = 'active' | 'idle' | 'all'
 
@@ -21,12 +22,16 @@ export default function ActiveUsersPanel({
   stats,
   month,
   isCurrentMonth,
+  backendRoster,
+  backendRosterCount,
 }: {
   open: boolean
   onClose: () => void
   stats: UserStats
   month: string
   isCurrentMonth: boolean
+  backendRoster?: Array<{ uid: string; displayName?: string; email?: string }>
+  backendRosterCount?: number
 }) {
   const [segment, setSegment] = useState<Segment>('active')
   const [q, setQ] = useState('')
@@ -47,6 +52,24 @@ export default function ActiveUsersPanel({
       return `${r.displayName ?? ''} ${r.email ?? ''}`.toLowerCase().includes(needle)
     })
   }, [stats.roster, segment, q])
+  const backendRows = useMemo(() => {
+    const needle = q.trim().toLowerCase()
+    return (backendRoster ?? []).filter((row) => !needle || `${row.displayName ?? ''} ${row.email ?? ''}`.toLowerCase().includes(needle))
+  }, [backendRoster, q])
+
+  if (backendRoster) {
+    return (
+      <Modal open={open} onClose={onClose} size="xl" title={`Active users · ${month}`} description={`${backendRosterCount ?? backendRoster.length} identities returned by the WMS report for this month.`}>
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <SearchInput value={q} onChange={setQ} placeholder="Filter by name or email" infoText="Filters the WMS roster by resolved name or email." className="min-w-48 flex-1" />
+            <button type="button" onClick={() => downloadBackendRosterCsv(backendRows, month)} disabled={!backendRows.length} className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-xs font-medium text-fg-muted transition hover:border-brand-edge hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"><Download size={14} aria-hidden /> CSV</button>
+          </div>
+          {backendRows.length ? <div className="overflow-x-auto"><table className="w-full min-w-[20rem] border-collapse text-sm"><thead><tr className="border-b border-line text-left text-xs uppercase tracking-wider text-fg-faint"><th className="pb-2 pr-3 font-medium">Person</th><th className="pb-2 font-medium">Email</th></tr></thead><tbody>{backendRows.map((row) => <tr key={row.uid} className="border-b border-line/60 last:border-0"><td className="py-2.5 pr-3"><div className="flex items-center gap-2.5"><Avatar name={row.displayName} email={row.email} size={28} /><span className="font-medium text-fg">{row.displayName || row.email || 'Unknown user'}</span></div></td><td className="py-2.5 text-fg-muted">{row.email || '—'}</td></tr>)}</tbody></table></div> : <p className="rounded-xl border border-dashed border-line px-4 py-10 text-center text-sm text-fg-subtle">No roster identities match this filter.</p>}
+        </div>
+      </Modal>
+    )
+  }
 
   return (
     <Modal
@@ -159,6 +182,15 @@ export default function ActiveUsersPanel({
       </div>
     </Modal>
   )
+}
+
+function downloadBackendRosterCsv(rows: Array<{ uid: string; displayName?: string; email?: string }>, month: string): void {
+  if (typeof window === 'undefined' || rows.length === 0) return
+  const csv = buildBackendRosterCsv(rows)
+  const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url; anchor.download = `active-users-${month}.csv`; document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url)
 }
 
 // Same rows as the table (segment + filter applied), so what you export is what

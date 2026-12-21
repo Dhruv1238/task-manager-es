@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Timestamp } from 'firebase/firestore'
 import { useAuth } from '../../contexts/AuthContext'
 import { useFeature } from '../../contexts/AppConfigContext'
@@ -14,6 +14,9 @@ interface Props {
   users: Map<string, User>
   projectId: string
   taskTitle: string
+  canView?: boolean
+  canComment?: boolean
+  onResolveUsers?: (ids: string[]) => Promise<void>
 }
 
 function escapeRegExp(s: string): string {
@@ -103,11 +106,15 @@ function CommentItem({ comment, users }: { comment: Comment; users: Map<string, 
   )
 }
 
-export default function CommentsSection({ taskId, users, projectId, taskTitle }: Props) {
+export default function CommentsSection({ taskId, users, projectId, taskTitle, canView = true, canComment = true, onResolveUsers }: Props) {
   const postKey = useRef<{ content: string; key: string } | null>(null)
   const { user, profile } = useAuth()
   const mentionsOn = useFeature('notifications')
-  const { comments, loading, refresh } = useComments(taskId)
+  const { comments, loading, error: loadError, refresh } = useComments(taskId, canView)
+  const commentAuthorIdsKey = Array.from(new Set(comments.map((comment) => comment.authorId).filter(Boolean))).sort().join('\u0000')
+  useEffect(() => {
+    if (onResolveUsers && commentAuthorIdsKey) void onResolveUsers(commentAuthorIdsKey.split('\u0000'))
+  }, [commentAuthorIdsKey, onResolveUsers])
   const [draft, setDraft] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -236,6 +243,8 @@ export default function CommentsSection({ taskId, users, projectId, taskTitle }:
         <div className="rounded-xl border border-line bg-card p-4 text-center text-xs text-fg-subtle">
           Loading…
         </div>
+      ) : loadError ? (
+        <div role="alert" className="rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-3 py-2 text-xs text-tone-danger-fg">Could not load comments: {loadError}</div>
       ) : comments.length === 0 ? (
         <div className="rounded-xl border border-dashed border-line bg-card p-6 text-center text-sm text-fg-subtle">
           No comments yet. Be the first to share context.
@@ -248,7 +257,7 @@ export default function CommentsSection({ taskId, users, projectId, taskTitle }:
         </div>
       )}
 
-      {user && profile && (
+      {user && profile && canComment && (
         <form
           onSubmit={(e) => {
             e.preventDefault()

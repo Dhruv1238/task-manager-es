@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Check, Clock, Pencil, Trash2, X } from 'lucide-react'
 import { useAuth } from '../../contexts/AuthContext'
 import { usePermissions } from '../../hooks/usePermissions'
@@ -8,6 +8,7 @@ import {
   composeMinutes,
   formatDateKey,
   formatDuration,
+  MAX_TIME_ENTRY_MINUTES,
   normalizeEstimate,
   splitMinutes,
   todayDateKey,
@@ -36,15 +37,23 @@ const errorCls =
 export default function TimeTrackingSection({
   task,
   canLog,
+  canViewEntries = true,
   users,
+  onResolveUsers,
 }: {
   task: Task
   canLog: boolean
+  canViewEntries?: boolean
   users: Map<string, User>
+  onResolveUsers?: (ids: string[]) => Promise<void>
 }) {
   const { user, profile } = useAuth()
   const { isSuperAdmin } = usePermissions(task.projectId, task.teamId)
-  const { entries, loading, error: loadError, refresh: refreshEntries } = useTaskTimeEntries(task.id)
+  const { entries, loading, error: loadError, refresh: refreshEntries } = useTaskTimeEntries(task.id, canViewEntries)
+  const entryAuthorIdsKey = Array.from(new Set(entries.map((entry) => entry.uid).filter(Boolean))).sort().join('\u0000')
+  useEffect(() => {
+    if (onResolveUsers && entryAuthorIdsKey) void onResolveUsers(entryAuthorIdsKey.split('\u0000'))
+  }, [entryAuthorIdsKey, onResolveUsers])
 
   const [hours, setHours] = useState('')
   const [minutes, setMinutes] = useState('')
@@ -73,6 +82,10 @@ export default function TimeTrackingSection({
     if (!user || !profile || submitting) return
     if (draftMinutes < 1) {
       setError('Enter how long you worked — at least one minute.')
+      return
+    }
+    if (draftMinutes > MAX_TIME_ENTRY_MINUTES) {
+      setError(`Time cannot exceed ${MAX_TIME_ENTRY_MINUTES} minutes.`)
       return
     }
     if (!dateKey) {
@@ -282,7 +295,7 @@ export default function TimeTrackingSection({
         </div>
       )}
 
-      {canLog && user && profile && (
+      {canLog && canViewEntries && user && profile && (
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -346,7 +359,7 @@ export default function TimeTrackingSection({
             />
             <button
               type="submit"
-              disabled={draftMinutes < 1 || submitting}
+              disabled={draftMinutes < 1 || draftMinutes > MAX_TIME_ENTRY_MINUTES || submitting}
               className="rounded-lg bg-brand-gradient px-4 py-2 text-xs font-medium text-white shadow-lg shadow-purple-900/30 transition hover-brand-gradient disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting ? 'Logging…' : 'Log time'}
@@ -396,6 +409,10 @@ function EditRow({
       setError('Enter at least one minute, or remove the entry instead.')
       return
     }
+    if (nextMinutes > MAX_TIME_ENTRY_MINUTES) {
+      setError(`Time cannot exceed ${MAX_TIME_ENTRY_MINUTES} minutes.`)
+      return
+    }
     if (!dateKey) {
       setError('Pick the day this time was spent.')
       return
@@ -407,8 +424,9 @@ function EditRow({
       if (token) {
         await patchBackendTimeEntry(token, entry.id, {
           minutes: nextMinutes,
-          startedAt: new Date(`${dateKey}T12:00:00`).toISOString(),
+          spentOn: dateKey,
           note,
+          ...(entry.billable !== undefined ? { billable: entry.billable } : {}),
         })
         onDone()
         return

@@ -94,13 +94,19 @@ function App() {
           <Route path="/" element={<Home />} />
           <Route path="/me" element={<Me />} />
           <Route path="/tasks/:taskId" element={<TaskDetailPage />} />
-          <Route path="/teams/:teamId" element={<TeamDetail />} />
+          <Route element={<RequireAccess module="teams" />}>
+            <Route path="/teams/:teamId" element={<TeamDetail />} />
+          </Route>
           <Route path="/projects/:projectId" element={<ProjectLayout />}>
             <Route index element={<ProjectDetail />} />
             <Route path="boards" element={<ProjectBoard />} />
-            <Route path="teams/:teamId" element={<TeamOnProject />} />
+            <Route element={<RequireAccess module="teams" />}>
+              <Route path="teams/:teamId" element={<TeamOnProject />} />
+            </Route>
           </Route>
-          <Route path="/teams" element={<Teams />} />
+          <Route element={<RequireAccess module="teams" />}>
+            <Route path="/teams" element={<Teams />} />
+          </Route>
           <Route path="/projects" element={<Projects />} />
           {/* Admin surfaces gated by the Role-Hierarchy module grid (super_admin
             * always passes via RequireAccess's hierarchy-independent baseline). */}
@@ -126,18 +132,15 @@ function App() {
           <Route element={<RequireAccess module="workload" />}>
             <Route path="/admin/workload" element={<WorkloadCompare />} />
           </Route>
-          {/* KPI Reports + Usage Analytics — pushed but NOT yet released to the
-            * client. No nav entry, no permission column; the routes stay live
-            * so reviewers can reach them by direct URL, super-admins only. The
-            * two pages cross-link to each other in their headers.
-            * RELEASE(kpi-reports): swap SuperAdminRoute back to
-            * <RequireAccess module="kpi_reports" /> and uncomment the module id
-            * in types/v2.ts + the Navbar entries. */}
-          <Route element={<SuperAdminRoute />}>
+          {/* KPI reports use WMS report_view in REST mode and retain the existing
+            * Firebase super-admin gate for Firebase sessions. */}
+          <Route element={<SuperAdminRoute backendCapabilities={['report_view']} />}>
             <Route path="/admin/reports" element={<KpiReports />} />
+          </Route>
+          <Route element={<SuperAdminRoute />}>
             <Route path="/admin/usage" element={<UsageAnalytics />} />
           </Route>
-          <Route element={<RequireAccess module="members" />}>
+          <Route element={<RequireAccess module="members" backendPermission="role_assign" />}>
             <Route path="/admin/members" element={<AdminMembers />} />
           </Route>
           <Route element={<RequireAccess module="settings" />}>
@@ -148,7 +151,7 @@ function App() {
           <Route element={<SuperAdminRoute backendCapabilities={['tenant_configure']} />}>
             <Route path="/admin/setup" element={<OrgSetupWizard />} />
           </Route>
-          <Route element={<SuperAdminRoute backendCapabilities={['role_define', 'role_assign']} />}>
+          <Route element={<SuperAdminRoute backendCapabilities={['space_view', 'role_define', 'role_assign']} />}>
             <Route path="/admin/roles" element={<RolesHierarchy />} />
           </Route>
           {/* Workflow authoring is config-driven (workflows module). The flow

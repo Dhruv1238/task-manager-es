@@ -15,6 +15,7 @@
  */
 
 const MINUTES_PER_HOUR = 60
+export const MAX_TIME_ENTRY_MINUTES = 1440
 
 /** Whole hours + whole minutes → canonical total. Clamps junk to 0. */
 export function composeMinutes(hours: number, minutes: number): number {

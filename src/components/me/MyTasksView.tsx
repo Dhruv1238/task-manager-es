@@ -7,6 +7,7 @@ import { useProjectsAwaitingMyAction } from '../../hooks/useProjectsAwaitingMyAc
 import { useAllProjects } from '../../hooks/useAllProjects'
 import {
   DEFAULT_COMPLETED_RANGE,
+  attachProjectTitles,
   completedSinceKey,
   filterCompleted,
   groupByProjectTeam,
@@ -90,6 +91,8 @@ export default function MyTasksView({
   // (the work is off the assignee's plate). Fail open: a task whose project
   // isn't in the map yet (loading / deleted) stays visible.
   const { projects: allProjects } = useAllProjects()
+  const titledMine = useMemo(() => attachProjectTitles(myTasks, allProjects), [myTasks, allProjects])
+  const titledLed = useMemo(() => attachProjectTitles(ledTasks, allProjects), [ledTasks, allProjects])
   const statusById = useMemo(() => {
     const m = new Map<string, string>()
     for (const p of allProjects) m.set(p.id, p.status)
@@ -100,13 +103,13 @@ export default function MyTasksView({
   // the header stats agree on what's visible.
   const visibleMine = useMemo(
     () =>
-      showSubmitted ? myTasks : myTasks.filter((t) => !isOnSubmittedProject(t, statusById)),
-    [myTasks, showSubmitted, statusById],
+      showSubmitted ? titledMine : titledMine.filter((t) => !isOnSubmittedProject(t, statusById)),
+    [titledMine, showSubmitted, statusById],
   )
   const visibleLed = useMemo(
     () =>
-      showSubmitted ? ledTasks : ledTasks.filter((t) => !isOnSubmittedProject(t, statusById)),
-    [ledTasks, showSubmitted, statusById],
+      showSubmitted ? titledLed : titledLed.filter((t) => !isOnSubmittedProject(t, statusById)),
+    [titledLed, showSubmitted, statusById],
   )
 
   // "Show completed" reveals finished work from the chosen day onwards —
@@ -160,7 +163,7 @@ export default function MyTasksView({
   // team you lead that is also assigned to you arrives from both streams, and
   // memoised ONCE because building it inline in JSX would hand every chart a
   // fresh array on every keystroke and bust all of their memos.
-  const allTasks = useMemo(() => mergeUniqueById(myTasks, ledTasks), [myTasks, ledTasks])
+  const allTasks = useMemo(() => mergeUniqueById(titledMine, titledLed), [titledMine, titledLed])
   // The breakdown charts follow "Show completed", so they follow its window
   // too — otherwise the donut would count years of finished work beside a list
   // showing last week's. With the toggle off the charts drop finished work
@@ -354,7 +357,7 @@ export default function MyTasksView({
           {allTasks.length > 0 && (
             <MyTasksCharts
               allTasks={allTasks}
-              myTasks={myTasks}
+              myTasks={titledMine}
               statusTitle={copy.statusTitle}
               breakdownTasks={breakdownTasks}
               completedSinceLabel={sinceLabel}

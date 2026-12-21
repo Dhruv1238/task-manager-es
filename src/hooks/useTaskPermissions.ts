@@ -5,7 +5,8 @@ import { isReviewStatus, isTerminal } from '../lib/taskStatus'
 import { useAuth } from '../contexts/AuthContext'
 import type { Task, Team } from '../types/models'
 import { getEffectiveAccess } from '../lib/backendApi'
-import { hasBackendCapability } from '../lib/backendPermissions'
+import { hasBackendCapability, hasBackendItemPermission } from '../lib/backendPermissions'
+import { BackendHttpError } from '../lib/backendApi'
 
 export interface TaskPermissions {
   isAssignee: boolean
@@ -13,6 +14,8 @@ export interface TaskPermissions {
   isTeamLead: boolean
   canSubmitForReview: boolean
   canDecideReview: boolean
+  can: (permission: string) => boolean
+  accessError: 'permission-denied' | 'unavailable' | null
   loading: boolean
 }
 
@@ -22,15 +25,20 @@ export interface TaskPermissions {
 // canDecideReview    — I am task.reviewerId, OR a team lead override, while
 //                      the task is in any review status (in_review / in_uat).
 export function useTaskPermissions(task: Task | null | undefined): TaskPermissions {
-  const { profile } = useAuth()
+  const { profile, backendAccess } = useAuth()
   const [team, setTeam] = useState<Team | null>(null)
-  const [itemAccessState, setItemAccessState] = useState<{ taskId: string; access: Record<string, unknown> | null } | null>(null)
+  const [itemAccessState, setItemAccessState] = useState<{ taskId: string; access: Record<string, unknown> | null; error: 'permission-denied' | 'unavailable' | null } | null>(null)
   const accessToken = localStorage.getItem('es_access_token')
   const itemAccess = itemAccessState && itemAccessState.taskId === task?.id ? itemAccessState.access : null
   const accessLoading = Boolean(accessToken && task?.id && itemAccessState?.taskId !== task.id)
   const [loading, setLoading] = useState<boolean>(Boolean(task?.teamId))
 
   useEffect(() => {
+    if (accessToken) {
+      setTeam(null)
+      setLoading(false)
+      return
+    }
     if (!task?.teamId) {
       setTeam(null)
       setLoading(false)
@@ -41,19 +49,29 @@ export function useTaskPermissions(task: Task | null | undefined): TaskPermissio
       setTeam(snap.exists() ? ({ id: snap.id, ...snap.data() } as Team) : null)
       setLoading(false)
     })
-  }, [task?.teamId])
+  }, [task?.teamId, accessToken])
 
   useEffect(() => {
     const token = accessToken
     if (!token || !task?.id) return
+    const relevantRights = ['item_view', 'item_create', 'item_update', 'item_assign', 'item_transition', 'item_delete', 'item_estimate', 'comment_create', 'timelog_write']
+    if (!relevantRights.some((right) => hasBackendCapability(backendAccess, right))) {
+      setItemAccessState({ taskId: task.id, access: null, error: null })
+      return
+    }
     let cancelled = false
     void getEffectiveAccess(token, task.id).then((access) => {
-      if (!cancelled) setItemAccessState({ taskId: task.id, access })
-    }).catch(() => {
-      if (!cancelled) setItemAccessState({ taskId: task.id, access: null })
+      if (!cancelled) setItemAccessState({ taskId: task.id, access, error: null })
+    }).catch((error: unknown) => {
+      if (!cancelled) setItemAccessState({
+        taskId: task.id,
+        access: null,
+        error: error instanceof BackendHttpError && error.status === 403 ? 'permission-denied'
+          : error instanceof BackendHttpError && error.status === 404 ? 'unavailable' : null,
+      })
     })
     return () => { cancelled = true }
-  }, [task?.id, accessToken])
+  }, [task?.id, accessToken, backendAccess])
 
   return useMemo<TaskPermissions>(() => {
     const uid = profile?.uid ?? null
@@ -62,17 +80,20 @@ export function useTaskPermissions(task: Task | null | undefined): TaskPermissio
     const isTeamLead = Boolean(uid && team && team.leadId === uid)
 
     const backendMode = Boolean(localStorage.getItem('es_access_token'))
+    const can = (permission: string) => !backendMode || (
+      hasBackendCapability(backendAccess, permission) && hasBackendItemPermission(itemAccess, permission)
+    )
     const canSubmitForReview = Boolean(
       task &&
-        (!backendMode || hasBackendCapability(itemAccess, 'item_transition')) &&
+        can('item_transition') &&
         !isTerminal(task.status) &&
         !isReviewStatus(task.status) &&
         // ready_for_prod is post-review — nothing left to submit.
         task.status !== 'ready_for_prod' &&
-        (isAssignee || isTeamLead),
+        (backendMode || isAssignee || isTeamLead),
     )
     const canDecideReview = Boolean(
-      task && (!backendMode || hasBackendCapability(itemAccess, 'item_transition')) && isReviewStatus(task.status) && (isReviewer || isTeamLead),
+      task && can('item_transition') && isReviewStatus(task.status) && (backendMode || isReviewer || isTeamLead),
     )
 
     return {
@@ -81,7 +102,9 @@ export function useTaskPermissions(task: Task | null | undefined): TaskPermissio
       isTeamLead,
       canSubmitForReview,
       canDecideReview,
+      can,
+      accessError: itemAccessState && itemAccessState.taskId === task?.id ? itemAccessState.error : null,
       loading: loading || accessLoading,
     }
-  }, [profile, task, team, loading, itemAccess, accessLoading])
+  }, [profile, task, team, loading, itemAccess, accessLoading, backendAccess, itemAccessState])
 }

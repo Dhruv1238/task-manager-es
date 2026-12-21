@@ -4,7 +4,7 @@ import { Hourglass, Plus } from 'lucide-react'
 import type { Task } from '../../types/models'
 import { useAuth } from '../../contexts/AuthContext'
 import { setTaskEstimate } from '../../lib/firestore'
-import { patchBackendWorkItem } from '../../lib/backendApi'
+import { setBackendWorkItemEstimate } from '../../lib/backendApi'
 import { formatDuration, normalizeEstimate } from '../../lib/duration'
 import EstimateFields from './EstimateFields'
 import { draftError, draftFromMinutes, draftToMinutes, type EstimateDraft } from '../../lib/estimateDraft'
@@ -45,7 +45,7 @@ type Pos = { left: number; top?: number; bottom?: number }
  * Open to everyone who can view the task (by product decision); every change
  * is audited with who made it, and shows in the Activity section.
  */
-export default function EstimateControl({ task, onBackendMutation }: { task: Task; onBackendMutation?: () => void }) {
+export default function EstimateControl({ task, onBackendMutation, disabled = false }: { task: Task; onBackendMutation?: () => void; disabled?: boolean }) {
   const { user, profile } = useAuth()
   const current = normalizeEstimate(task.estimateMinutes)
   const [pos, setPos] = useState<Pos | null>(null)
@@ -116,7 +116,7 @@ export default function EstimateControl({ task, onBackendMutation }: { task: Tas
       if (token) {
         const version = (task as Task & { version?: number }).version
         if (version == null) throw new Error('Task version is missing. Reload the task and try again.')
-        await patchBackendWorkItem(token, task.id, version, { estimateMinutes: minutes })
+        await setBackendWorkItemEstimate(token, task.id, version, task.points, minutes)
         onBackendMutation?.()
         setPos(null)
         return
@@ -155,6 +155,7 @@ export default function EstimateControl({ task, onBackendMutation }: { task: Tas
         ref={triggerRef}
         type="button"
         onClick={toggle}
+        disabled={disabled}
         aria-haspopup="dialog"
         aria-expanded={open}
         title={current ? 'Expected effort. Click to change' : 'How long should this take? Click to add an estimate'}
