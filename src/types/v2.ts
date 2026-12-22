@@ -37,6 +37,8 @@ export type ModuleOp = keyof ModuleGrant // 'view' | 'create' | 'update' | 'dele
 // folded onto the role doc to minimise reads.
 export interface RoleDef {
   id: string // stable slug, never reused
+  /** WMS server ID for persisted REST roles; absent for an unsaved role draft. */
+  backendRoleId?: string
   label: string // tenant-facing display name
   level: number // which HierarchyLevel this role occupies
   moduleGrants: Record<string, ModuleGrant> // keyed by moduleId (Layer 1)

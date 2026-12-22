@@ -11,8 +11,9 @@ import {
 } from '../lib/workflowEvaluator'
 import { computeEffectivePermissions, can as canModuleOp } from '../lib/permissions/effectivePermissions'
 import type { Project, Team } from '../types/models'
+import type { Workflow } from '../types/workflow'
 import type { EffectivePermissions, ModuleOp } from '../types/v2'
-import { hasBackendCapability, hasBackendModuleAccess } from '../lib/backendPermissions'
+import { canPerformWmsWorkflowAction, hasBackendCapability, hasBackendModuleAccess } from '../lib/backendPermissions'
 
 export interface Permissions {
   // Global role flags
@@ -69,7 +70,12 @@ export interface Permissions {
   loading: boolean
 }
 
-export function usePermissions(projectId?: string, teamId?: string): Permissions {
+export function usePermissions(
+  projectId?: string,
+  teamId?: string,
+  backendRoleKeys: readonly string[] = [],
+  backendProjectContext?: { project: Project; workflow: Workflow | null; teams?: Team[] },
+): Permissions {
   const { profile, backendAccess } = useAuth()
   const backendMode = Boolean(localStorage.getItem('es_access_token'))
   const org = useOrgStructure()
@@ -79,12 +85,21 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
   const [teamLoading, setTeamLoading] = useState<boolean>(Boolean(teamId))
   const [projectTeams, setProjectTeams] = useState<Team[]>([])
   const [projectTeamsLoading, setProjectTeamsLoading] = useState<boolean>(Boolean(projectId))
+  const restProject = backendProjectContext?.project
+  const restWorkflow = backendProjectContext?.workflow
+  const restTeams = backendProjectContext?.teams
   // Phase 2c: prefer the snapshot pinned at creation so workflow edits never
   // change permission resolution on an in-flight project. Falls back to the
   // live lookup for projects that pre-date the pinning migration.
-  const workflow = useProjectWorkflow(project)
+  const activeProject = backendMode && restProject ? restProject : project
+  const loadedWorkflow = useProjectWorkflow(activeProject)
+  const workflow = backendMode && restProject ? restWorkflow ?? loadedWorkflow : loadedWorkflow
 
   useEffect(() => {
+    if (backendMode && restProject) {
+      setProjectLoading(false)
+      return
+    }
     if (!projectId) {
       setProject(null)
       setProjectLoading(false)
@@ -95,7 +110,7 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
       setProject(snap.exists() ? ({ id: snap.id, ...snap.data() } as Project) : null)
       setProjectLoading(false)
     })
-  }, [projectId])
+  }, [projectId, backendMode, restProject])
 
   useEffect(() => {
     if (!teamId) {
@@ -112,6 +127,17 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
 
   // Pull all teams attached to this project so we can compute CT/CS lead flags.
   useEffect(() => {
+    if (backendMode && restProject) {
+      const projectTeamIds = new Set(restProject.teamIds ?? [])
+      setProjectTeams((restTeams ?? [])
+        .filter((candidate) => projectTeamIds.has(candidate.id))
+        .map((candidate) => ({
+          ...candidate,
+          projectIds: Array.from(new Set([...(candidate.projectIds ?? []), restProject.id])),
+        })))
+      setProjectTeamsLoading(false)
+      return
+    }
     if (!projectId) {
       setProjectTeams([])
       setProjectTeamsLoading(false)
@@ -123,7 +149,7 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
       setProjectTeams(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Team))
       setProjectTeamsLoading(false)
     })
-  }, [projectId])
+  }, [projectId, backendMode, restProject, restTeams])
 
   // Phase S3 (sandbox): when the visitor has switched persona via
   // setActAs, permission resolution must run against the *persona's* profile
@@ -134,6 +160,7 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
   const resolvedProfile = __IS_SANDBOX__ ? (effectiveProfile ?? profile) : profile
 
   return useMemo<Permissions>(() => {
+    const permissionProject = backendMode && restProject ? restProject : project
     const uid = __IS_SANDBOX__ ? (effectiveUid ?? resolvedProfile?.uid ?? null) : profile?.uid ?? null
     // UMS roles identify the signed-in account; WMS effective-access is the
     // authorization source for REST sessions. Never translate UMS ADMIN into
@@ -147,14 +174,14 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
 
     // Phase 2d owner retirement: the creator (createdBy, legacy ownerId fallback)
     // is the baseline-capability holder. isProjectOwner aliases it for back-compat.
-    const creatorUid = project ? (project.createdBy ?? project.ownerId ?? null) : null
+    const creatorUid = permissionProject ? (permissionProject.createdBy ?? permissionProject.ownerId ?? null) : null
     const isProjectCreator = Boolean(uid && creatorUid && creatorUid === uid)
     const isProjectOwner = isProjectCreator
-    const roleValues = project?.roleAssignments ? Object.values(project.roleAssignments) : []
+    const roleValues = permissionProject?.roleAssignments ? Object.values(permissionProject.roleAssignments) : []
     const isAnyRoleHolder = Boolean(
       uid && roleValues.some((v) => (Array.isArray(v) ? v.includes(uid) : v === uid)),
     )
-    const projectLeadUid = project?.leadUid ?? null
+    const projectLeadUid = permissionProject?.leadUid ?? null
     const isProjectLead = Boolean(uid && projectLeadUid && projectLeadUid === uid)
     const isTeamLead = Boolean(uid && team && team.leadId === uid)
     const isTeamMember = Boolean(uid && team && team.memberIds.includes(uid))
@@ -167,12 +194,12 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
       uid && validatorTeam && validatorTeam.memberIds.includes(uid),
     )
 
-    const closed = isProjectClosed(project?.status)
+    const closed = isProjectClosed(permissionProject?.status)
 
     // Phase 2d: the always-on operations capability. Admins, any project
     // role-holder, and the creator (baseline) may edit fields, reassign roles,
     // create tasks, and upload docs — at any stage, never author-configurable.
-    const canEditProjectMeta = Boolean(project && !closed && (backendMode
+    const canEditProjectMeta = Boolean(permissionProject && !closed && (backendMode
       ? hasBackendCapability(backendAccess, 'space_manage')
       : (isAdmin || isAnyRoleHolder || isProjectCreator)))
 
@@ -183,12 +210,12 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
     // legacy flow-type rule + the creator baseline. While the workflow is still
     // lazy-loading, fall back to the safe creator/admin superset.
     const canUpdateStatusResolved =
-      project && resolvedProfile && workflow
-        ? canUpdateProjectStatus(project, workflow, resolvedProfile, projectTeams, org)
+      permissionProject && resolvedProfile && workflow
+        ? canUpdateProjectStatus(permissionProject, workflow, resolvedProfile, projectTeams, org)
         : isProjectCreator || isAdmin
-    const canUpdateStatus = Boolean(project && !closed && (backendMode ? false : canUpdateStatusResolved))
+    const canUpdateStatus = Boolean(permissionProject && !closed && (backendMode ? false : canUpdateStatusResolved))
     const canEditProject = Boolean(
-      project && !closed && (backendMode
+      permissionProject && !closed && (backendMode
         ? hasBackendCapability(backendAccess, 'space_manage')
         : (isSuperAdmin || isAnyRoleHolder || isProjectCreator)),
     )
@@ -196,7 +223,7 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
     // A user has project access iff their uid is in the denormalised accessKeys
     // set (creator ∪ lead ∪ role-holders ∪ attached-team leads ∪ task assignees).
     // Team membership alone no longer grants access.
-    const isProjectMember = Boolean(uid && project && (project.accessKeys ?? []).includes(uid))
+    const isProjectMember = Boolean(uid && permissionProject && (permissionProject.accessKeys ?? []).includes(uid))
     // Chat is visible to everyone with access to the project: super-admins and
     // global admins, the creator (baseline), anyone holding an assigned project
     // role, the allocated lead, attached-team leads, and task assignees (the last
@@ -204,7 +231,7 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
     // hasProjectAccess(). The explicit creator/role/lead disjuncts stay so chat
     // doesn't blink off if accessKeys is briefly stale after a write.
     const canViewProjectChat = Boolean(
-      project &&
+      permissionProject &&
         (isSuperAdmin ||
           isAdmin ||
           isProjectCreator ||
@@ -228,13 +255,24 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
     const roleCtx = { roles, effective: effectivePermissions }
 
     function canPerform(actionId: string): boolean {
-      // The WMS docs do not map its rights to this app's workflow action IDs.
-      // Never let cached Firebase roles or a UMS global role grant REST actions.
-      if (backendMode) return false
-      if (!project || !resolvedProfile || !workflow || closed) return false
+      if (!permissionProject || !resolvedProfile || !workflow || closed) return false
+      // WMS project actions are admitted by the pinned workflow's actor rules.
+      // Do not let UMS global roles or the Firebase role hierarchy grant REST
+      // actions; WMS remains authoritative when the action is submitted.
       try {
+        if (backendMode) {
+          return canPerformWmsWorkflowAction(
+            permissionProject,
+            workflow,
+            resolvedProfile,
+            projectTeams,
+            org,
+            actionId,
+            backendRoleKeys,
+          )
+        }
         return evaluatorCanPerform(
-          project,
+          permissionProject,
           workflow,
           resolvedProfile,
           projectTeams,
@@ -273,9 +311,9 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
       canEditProject,
       canEditProjectMeta,
       canViewProjectChat,
-      project,
+      project: permissionProject,
       team,
-      loading: projectLoading || teamLoading || projectTeamsLoading,
+      loading: (!(backendMode && restProject) && projectLoading) || teamLoading || (!(backendMode && restProject) && projectTeamsLoading),
     }
-  }, [profile, resolvedProfile, backendAccess, backendMode, effectiveUid, org, workflow, project, team, projectTeams, projectLoading, teamLoading, projectTeamsLoading])
+  }, [profile, resolvedProfile, backendAccess, backendMode, backendRoleKeys, restProject, effectiveUid, org, workflow, project, team, projectTeams, projectLoading, teamLoading, projectTeamsLoading])
 }

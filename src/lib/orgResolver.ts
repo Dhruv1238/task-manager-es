@@ -15,7 +15,7 @@ function byCreatedAtAsc(a: Team, b: Team): number {
   return aT - bT
 }
 
-function teamsWithRole(teams: Team[], roleId: TeamRoleId): Team[] {
+function teamsWithRole(teams: Team[], roleId: string): Team[] {
   return teams.filter((t) => t.teamRoleId === roleId).slice().sort(byCreatedAtAsc)
 }
 
@@ -78,12 +78,17 @@ export function findDuplicateRoleTeams(teams: Team[], roleId: TeamRoleId): Team[
 // `teams.filter(t => t.projectIds?.includes(project.id))`. Generic over the
 // configured TeamRoleId so the evaluator can dispatch on actor.role.
 export function resolveTeamOfRoleOn(
-  role: TeamRoleId,
+  role: string,
   project: Project,
   teams: Team[],
   org: OrgStructure,
+  useDirectRole = false,
 ): Team | null {
   const projectTeams = teams.filter((t) => t.projectIds?.includes(project.id))
+  if (useDirectRole) {
+    const exact = teamsWithRole(projectTeams, role)[0]
+    if (exact) return exact
+  }
   switch (role) {
     case 'coordinator':
       return resolveCoordinatorTeam(projectTeams, org)
@@ -93,11 +98,13 @@ export function resolveTeamOfRoleOn(
       const matches = resolveSpecialistTeams(projectTeams, org)
       return matches[0] ?? null
     }
+    default:
+      return teamsWithRole(projectTeams, role)[0] ?? null
   }
 }
 
 export function resolveLeadOfRoleOn(
-  role: TeamRoleId,
+  role: string,
   project: Project,
   teams: Team[],
   org: OrgStructure,

@@ -43,7 +43,7 @@ describe('targeted WMS identity references', () => {
     expect(urls.some((url) => url.includes('/principals?kind=USER'))).toBe(false)
   })
 
-  it('resolves a mapped project creator by the creator UMS ID using targeted profile lookup', async () => {
+  it('resolves project creator and lead identities through targeted UPS/UMS lookup', async () => {
     const urls: string[] = []
     vi.stubGlobal('localStorage', { getItem: () => null, removeItem: vi.fn() })
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -52,17 +52,19 @@ describe('targeted WMS identity references', () => {
       if (url.includes('/api/v1/profiles/search')) return response({ content: [
         { id: 'ups-creator-profile', userId: 'project-creator-ums-id', cohort: 'USER', status: 'ACTIVE', attributes: { name: 'Project Creator', email: 'creator@example.com' } },
       ], page: 0, size: 20, totalElements: 1, totalPages: 1, last: true })
+      if (url.endsWith('/users/different-lead-ums-id')) return response({ id: 'different-lead-ums-id', name: 'Project Lead', email: 'lead@example.com', status: 'ACTIVE' })
       return response({})
     }))
 
     const project = mapBackendProject({ id: 'space-creator-lookup', createdByUserId: 'project-creator-ums-id', leadUserId: 'different-lead-ums-id' })
-    const [creator] = await getBackendUsersByIds('project-creator-token', [project.createdBy])
+    const [creator, lead] = await getBackendUsersByIds('project-creator-token', [project.createdBy, project.leadUid ?? ''])
 
     expect(project.createdBy).toBe('project-creator-ums-id')
     expect(project.leadUid).toBe('different-lead-ums-id')
     expect(creator).toMatchObject({ uid: 'project-creator-ums-id', displayName: 'Project Creator', email: 'creator@example.com' })
-    expect(urls).toHaveLength(1)
-    expect(urls[0]).toContain('/api/v1/profiles/search')
+    expect(lead).toMatchObject({ uid: 'different-lead-ums-id', displayName: 'Project Lead', email: 'lead@example.com' })
+    expect(urls.some((url) => url.includes('/api/v1/profiles/search'))).toBe(true)
+    expect(urls.some((url) => url.endsWith('/users/different-lead-ums-id'))).toBe(true)
     expect(urls.some((url) => url.includes('/principals?kind=USER'))).toBe(false)
   })
 })

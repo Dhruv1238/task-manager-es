@@ -1,6 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Project } from '../../types/models'
 import { usePermissions } from '../../hooks/usePermissions'
+import { useAuth } from '../../contexts/AuthContext'
+import { listBackendCompanyRoles } from '../../lib/backendApi'
 import {
   useOrgStructure,
   useProjectWorkflow,
@@ -21,6 +23,7 @@ import { hasOutcomeChoice } from '../../lib/rules/outcomeAdapter'
 
 interface Props {
   project: Project
+  onActionCompleted?: () => Promise<void>
 }
 
 // Generic stage banner. Reads the workflow doc + project state + viewer perms,
@@ -31,11 +34,31 @@ interface Props {
 // banner renders consistently regardless of which workflow the tenant pinned
 // at creation. Basic-flow projects have a single-stage banner that just shows
 // "Mark complete"; the banner doesn't pretend stages exist when they don't.
-export default function StageBanner({ project }: Props) {
+export default function StageBanner({ project, onActionCompleted }: Props) {
+  const { profile } = useAuth()
   const workflow = useProjectWorkflow(project)
   const org = useOrgStructure()
   const { teams } = useAllTeams()
-  const perms = usePermissions(project.id)
+  const accessToken = localStorage.getItem('es_access_token')
+  const backendMode = Boolean(accessToken)
+  const userId = profile?.uid
+  const [heldRoleSnapshot, setHeldRoleSnapshot] = useState<{ userId: string; roleKeys: string[] } | null>(null)
+  useEffect(() => {
+    if (!backendMode || !accessToken || !userId) return
+    let cancelled = false
+    void listBackendCompanyRoles(accessToken, userId).then((roles) => {
+      if (cancelled) return
+      setHeldRoleSnapshot({
+        userId,
+        roleKeys: roles.flatMap((role) => role.key ? [role.key] : []),
+      })
+    }).catch(() => {
+      if (!cancelled) setHeldRoleSnapshot({ userId, roleKeys: [] })
+    })
+    return () => { cancelled = true }
+  }, [backendMode, accessToken, userId])
+  const backendRoleKeys = backendMode && heldRoleSnapshot && heldRoleSnapshot.userId === userId ? heldRoleSnapshot.roleKeys : []
+  const perms = usePermissions(project.id, undefined, backendRoleKeys, { project, workflow, teams })
   const [openAction, setOpenAction] = useState<StageAction | null>(null)
   // Separate state for set_status actions — these route to the rich
   // UpdateProjectStatusModal instead of the generic ActionModal so the
@@ -75,7 +98,13 @@ export default function StageBanner({ project }: Props) {
   // closed, so terminal stages emit no buttons.
   const allowedActions = closed
     ? []
-    : stage.actions.filter((a) => perms.canPerform(a.id))
+    : stage.actions.filter((action) => {
+        // WMS accepts declared action inputs but has no documented top-level
+        // outcome-selection field. Keep those Firebase-authored choices out of
+        // REST until the WMS contract exposes their serialization.
+        if (backendMode && action.outcomes?.length && hasOutcomeChoice(action)) return false
+        return perms.canPerform(action.id)
+      })
 
   const closedHeadline = closed
     ? `Closed — ${(project.status ?? '').replace(/_/g, ' ')}`
@@ -91,9 +120,9 @@ export default function StageBanner({ project }: Props) {
     // Phase 3: a v2-authored action presenting a real choice opens the picker;
     // single-outcome v2 actions fall through to ActionModal (which routes to
     // executeOutcome with the lone outcome). Legacy actions are unaffected.
-    if (action.outcomes?.length && hasOutcomeChoice(action)) {
+    if (!backendMode && action.outcomes?.length && hasOutcomeChoice(action)) {
       setOutcomeAction(action)
-    } else if (action.effect.kind === 'set_status') {
+    } else if (!backendMode && action.effect.kind === 'set_status') {
       setStatusAction(action)
     } else {
       setOpenAction(action)
@@ -179,6 +208,7 @@ export default function StageBanner({ project }: Props) {
         onClose={() => setOpenAction(null)}
         project={project}
         action={openAction}
+        onActionCompleted={onActionCompleted}
       />
       <UpdateProjectStatusModal
         open={Boolean(statusAction)}

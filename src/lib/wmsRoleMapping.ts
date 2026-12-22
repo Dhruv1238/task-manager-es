@@ -9,6 +9,45 @@ export function wmsPermissionKey(permission: string): string {
   return permission.startsWith(permissionPrefix) ? permission : `${permissionPrefix}${permission}`
 }
 
+/** Mirrors WMS's human-name-to-key convention, independently of local draft IDs. */
+export function normalizeWmsCompanyRoleKey(name: string): string {
+  return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+}
+
+/** Reject unsafe role-key/name collisions before the editor writes any role. */
+export function validateWmsCompanyRoleDrafts(roles: RoleDef[], existing: BackendCompanyRole[]): string | null {
+  const existingById = new Map(existing.map((role) => [role.id, role]))
+  const seen = new Set<string>()
+  for (const role of roles) {
+    const persisted = role.backendRoleId ? existingById.get(role.backendRoleId) : undefined
+    if (role.backendRoleId && !persisted) return `Saved WMS role for “${role.label}” is no longer available. Reload roles before saving.`
+    const key = persisted?.key ?? (role.backendRoleId ? role.id : normalizeWmsCompanyRoleKey(role.label))
+    if (!key) return `“${role.label}” does not produce a valid WMS role key.`
+    if (key.length > 64) return `The WMS role key for “${role.label}” exceeds 64 characters.`
+    if (seen.has(key)) return `More than one role resolves to WMS key “${key}”. Resolve the duplicate before saving.`
+    seen.add(key)
+    if (!persisted && existing.some((candidate) => candidate.key === key)) {
+      return `WMS key “${key}” already exists. Reload and edit the saved role instead of adding a duplicate.`
+    }
+    if (!persisted && existing.some((candidate) => candidate.name.trim().toLowerCase() === role.label.trim().toLowerCase())) {
+      return `A WMS company role named “${role.label}” already exists. Reload the role list before saving.`
+    }
+  }
+  return null
+}
+
+export function findDuplicateBackendHierarchyKeys(levels: Array<{ roles: string[] }>): string[] {
+  const seen = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const level of levels) {
+    for (const key of level.roles) {
+      if (seen.has(key)) duplicates.add(key)
+      seen.add(key)
+    }
+  }
+  return [...duplicates]
+}
+
 export function supportedWmsPermissionKeys(permissionMap: WmsCrudPermissionMap, catalog: BackendPermission[]): Set<string> {
   const catalogKeys = new Set(catalog.map((permission) => permission.key))
   return new Set(Object.values(permissionMap).flatMap((operations) =>
@@ -60,6 +99,7 @@ export function mapWmsCompanyRoles(
     }
     return {
       id: role.key ?? role.id,
+      backendRoleId: role.id,
       label: role.name,
       description: role.description ?? '',
       // Zero is an internal unranked sentinel; it is never serialized to WMS.

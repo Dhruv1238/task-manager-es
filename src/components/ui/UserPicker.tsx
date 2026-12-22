@@ -68,8 +68,9 @@ export default function UserPicker(props: Props) {
   useEffect(() => {
     if (!localStorage.getItem('es_access_token')) return
     const selectedIds = props.mode === 'single' ? (props.value ? [props.value] : []) : props.value
-    if (selectedIds.length) void getUsersByIds(selectedIds)
-  }, [props.mode, props.value, getUsersByIds])
+    const knownIds = [...new Set([...selectedIds, ...(includeUids ?? [])])]
+    if (knownIds.length) void getUsersByIds(knownIds)
+  }, [props.mode, props.value, includeUids, getUsersByIds])
 
   const triggerRef = useRef<HTMLDivElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)

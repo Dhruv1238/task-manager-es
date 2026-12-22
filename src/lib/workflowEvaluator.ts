@@ -115,6 +115,8 @@ export type ActorMatchMode = 'permission' | 'inbox'
 export interface RoleResolutionCtx {
   roles: RoleDef[]
   effective?: EffectivePermissions | null
+  /** Exact WMS company-role keys held by a REST-authenticated user. */
+  companyRoleKeys?: ReadonlySet<string>
 }
 
 function actorMatches(
@@ -128,12 +130,14 @@ function actorMatches(
 ): boolean {
   switch (actor.kind) {
     case 'global_role':
-      return user.globalRole === actor.role
+      return roleCtx?.companyRoleKeys
+        ? roleCtx.companyRoleKeys.has(actor.role)
+        : user.globalRole === actor.role
     case 'pipeline_role':
       // Only 'lead' supported in 2a.
       return Boolean(user.uid && project.leadUid && user.uid === project.leadUid)
     case 'team_role': {
-      const team = resolveTeamOfRoleOn(actor.role, project, teams, org)
+      const team = resolveTeamOfRoleOn(actor.role, project, teams, org, Boolean(roleCtx?.companyRoleKeys))
       if (team) {
         const teamMatched =
           actor.member === 'lead'
@@ -364,9 +368,9 @@ export function getInvolvedUids(
   return [...out].sort()
 }
 
-export function getInvolvedGlobalRoles(stage: Stage): Array<'super_admin' | 'admin'> {
+export function getInvolvedGlobalRoles(stage: Stage): string[] {
   if (stage.isTerminal) return []
-  const out = new Set<'super_admin' | 'admin'>()
+  const out = new Set<string>()
   for (const action of stage.actions) {
     if (action.actor.kind === 'global_role') out.add(action.actor.role)
   }

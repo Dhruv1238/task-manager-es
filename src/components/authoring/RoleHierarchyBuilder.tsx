@@ -6,6 +6,7 @@ interface Props {
   roles: RoleDef[]
   onChangeLevels: (levels: HierarchyLevel[]) => void
   onChangeRoles: (roles: RoleDef[]) => void
+  backendMode?: boolean
   readOnly?: boolean
 }
 
@@ -29,6 +30,7 @@ export default function RoleHierarchyBuilder({
   roles,
   onChangeLevels,
   onChangeRoles,
+  backendMode = false,
   readOnly,
 }: Props) {
   const maxLevel = Math.max(1, ...levels.map((l) => l.level))
@@ -46,7 +48,7 @@ export default function RoleHierarchyBuilder({
 
   function addRole(level: number) {
     const taken = new Set(roles.map((r) => r.id))
-    const id = slug('new-role', taken)
+    const id = backendMode ? `wms-draft:${crypto.randomUUID()}` : slug('new-role', taken)
     onChangeRoles([
       ...roles,
       { id, label: 'New role', level, order: roles.length, moduleGrants: {} },

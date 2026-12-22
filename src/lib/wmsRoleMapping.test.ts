@@ -3,11 +3,14 @@ import type { BackendCompanyRole, BackendPermission, BackendRoleLevel } from './
 import { BACKEND_MODULE_RIGHTS } from './backendPermissions'
 import {
   buildWmsRolePermissionList,
+  findDuplicateBackendHierarchyKeys,
   findUnresolvedWmsHierarchyEntries,
   mapWmsCompanyRoles,
+  normalizeWmsCompanyRoleKey,
   shouldInheritRolePermissions,
   supportedWmsPermissionMap,
   serializeWmsHierarchyDraft,
+  validateWmsCompanyRoleDrafts,
   updateRolePermissionGrant,
   wmsHierarchySaveDecision,
   wmsRolePermissionsChanged,
@@ -27,6 +30,30 @@ const permissions: BackendPermission[] = [...new Set(Object.values(BACKEND_MODUL
 const supportedMap = supportedWmsPermissionMap(BACKEND_MODULE_RIGHTS, permissions)
 
 describe('WMS roles in Roles & access', () => {
+  it('keeps a new-role draft distinct from the persisted new_role company role', () => {
+    const persisted = roles.find((role) => role.key === 'new_role')!
+    const mapped = mapWmsCompanyRoles([persisted], [], BACKEND_MODULE_RIGHTS, permissions)[0]
+    const draft = { id: 'new-role', label: 'Admin', level: 1, order: 1, moduleGrants: {} }
+
+    expect(mapped.backendRoleId).toBe(persisted.id)
+    expect(draft.id).not.toBe(mapped.id)
+    expect(normalizeWmsCompanyRoleKey(draft.label)).toBe('admin')
+    expect(validateWmsCompanyRoleDrafts([mapped, draft], [persisted])).toBeNull()
+    expect(normalizeWmsCompanyRoleKey('New Role')).toBe('new_role')
+    expect(validateWmsCompanyRoleDrafts([
+      mapped,
+      { ...draft, label: 'New Role' },
+    ], [persisted])).toContain('new_role')
+  })
+
+  it('derives Admin key and rejects duplicate hierarchy keys before save', () => {
+    expect(normalizeWmsCompanyRoleKey('Admin')).toBe('admin')
+    expect(findDuplicateBackendHierarchyKeys([
+      { roles: ['test_member', 'new_role'] },
+      { roles: ['new_role'] },
+    ])).toEqual(['new_role'])
+  })
+
   it('uses exact role keys, keeps unranked roles unranked, and reports unresolved hierarchy entries', () => {
     const mapped = mapWmsCompanyRoles(roles, levels, BACKEND_MODULE_RIGHTS, permissions)
     const byKey = new Map(mapped.map((role) => [role.id, role]))

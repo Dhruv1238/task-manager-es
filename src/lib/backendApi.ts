@@ -570,11 +570,12 @@ export function mapBackendGroup(group: BackendGroup): BackendMappedTeam {
     createdBy: group.createdBy ?? '',
     createdAt: timestampFrom(group.createdAt) ?? Timestamp.now(),
     parentTeamId: group.parentTeamId,
+    teamRoleId: group.teamRoleId ?? null,
     backendTeamRoleId: group.teamRoleId,
   }
 }
 
-function mapBackendTeamView(team: BackendTeamViewRecord, principalId = ''): BackendMappedTeam {
+function mapBackendTeamView(team: BackendTeamViewRecord, principalId = '', teamRoleId?: string): BackendMappedTeam {
   return mapBackendGroup({
     id: principalId,
     externalSubject: team.teamId,
@@ -582,6 +583,7 @@ function mapBackendTeamView(team: BackendTeamViewRecord, principalId = ''): Back
     leadUserId: team.leadUserId ?? undefined,
     status: team.status,
     createdAt: team.createdAt,
+    teamRoleId: teamRoleId ?? null,
   })
 }
 
@@ -750,6 +752,14 @@ export async function listBackendCompanyRoleHolders(accessToken: string, roleId:
   const data = payload<unknown>(await request<unknown>(WMS_URL, `/api/v1/company-roles/${encodeURIComponent(roleId)}/holders`, { headers: { Authorization: `Bearer ${accessToken}` } }))
   const rows = Array.isArray(data) ? data : isRecord(data) ? data.items ?? data.holders : []
   return asRecordArray(rows).filter((row): row is BackendCompanyRoleHolder => typeof row.userId === 'string')
+}
+
+/** Resolve all UMS user IDs held by the active company role with this exact key. */
+export async function listBackendCompanyRoleHolderUserIdsByKey(accessToken: string, roleKey: string): Promise<string[]> {
+  const roles = await listBackendCompanyRoles(accessToken)
+  const matchingRoles = roles.filter((role) => role.key === roleKey)
+  const holders = await Promise.all(matchingRoles.map((role) => listBackendCompanyRoleHolders(accessToken, role.id)))
+  return [...new Set(holders.flatMap((rows) => rows.map((holder) => holder.userId)))]
 }
 
 export async function setBackendCompanyRoleHolder(accessToken: string, roleId: string, userId: string, add: boolean): Promise<void> {
@@ -926,22 +936,26 @@ export async function listBackendTeams(accessToken: string, options: { includePr
     more = Boolean(page.hasMore && cursor)
   }
 
-  const [principalIds, treeRows, roleRows] = options.includePrincipalIds
-    ? await Promise.all([
-      listBackendGroupPrincipalIds(accessToken),
-      request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, '/api/v1/team-tree', { headers: { Authorization: `Bearer ${accessToken}` } })
-        .then((response) => recordsFrom(payload(response), 'items')),
-      request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, '/api/v1/team-roles', { headers: { Authorization: `Bearer ${accessToken}` } })
-        .then((response) => recordsFrom(payload(response), 'items')),
-    ])
-    : [new Map<string, string>(), [], []]
+  const [principalIds, treeRows, roleRows] = await Promise.all([
+    options.includePrincipalIds ? listBackendGroupPrincipalIds(accessToken) : Promise.resolve(new Map<string, string>()),
+    options.includePrincipalIds
+      ? request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, '/api/v1/team-tree', { headers: { Authorization: `Bearer ${accessToken}` } })
+        .then((response) => recordsFrom(payload(response), 'items'))
+      : Promise.resolve([] as BackendApiRecord[]),
+    // The WMS template actor names the exact team-role id. Load this read-only
+    // mapping for viewers of teams as well as managers. If the backend denies
+    // the endpoint, team listing remains available and team-role actions fail closed.
+    request<BackendApiRecord | BackendApiRecord[]>(WMS_URL, '/api/v1/team-roles', { headers: { Authorization: `Bearer ${accessToken}` } })
+      .then((response) => recordsFrom(payload(response), 'items'))
+      .catch(() => [] as BackendApiRecord[]),
+  ])
   const parentByTeamId = new Map<string, string | null>()
   for (const row of treeRows) {
     if (typeof row.teamId === 'string') parentByTeamId.set(row.teamId, typeof row.parentTeamId === 'string' ? row.parentTeamId : null)
   }
   return mapWithConcurrency(rows, MAX_PARALLEL_GROUP_MEMBER_REQUESTS, async (row) => {
     const role = roleRows.find((candidate) => Array.isArray(candidate.teamIds) && candidate.teamIds.includes(row.teamId))
-    const team = mapBackendTeamView(row, principalIds.get(row.teamId) ?? '')
+    const team = mapBackendTeamView(row, principalIds.get(row.teamId) ?? '', typeof role?.id === 'string' ? role.id : undefined)
     const memberIds = await listBackendTeamMembers(accessToken, team.id)
     return {
       ...team,
@@ -1611,6 +1625,27 @@ export async function createBackendSpace(accessToken: string, input: { name: str
 
 export async function setBackendProjectLead(accessToken: string, spaceId: string, leadUserId: string | null): Promise<BackendApiRecord> {
   return payload<BackendApiRecord>(await request<BackendApiRecord>(WMS_URL, `/api/v1/spaces/${encodeURIComponent(spaceId)}/project/lead`, { method: 'PUT', headers: { Authorization: `Bearer ${accessToken}` }, body: JSON.stringify({ leadUserId }) }))
+}
+
+export async function takeBackendProjectAction(
+  accessToken: string,
+  spaceId: string,
+  actionId: string,
+  version: number,
+  inputs: Record<string, unknown>,
+  idempotencyKey: string = crypto.randomUUID(),
+): Promise<BackendApiRecord> {
+  if (!Number.isSafeInteger(version) || version < 0) throw new Error('A valid WMS project version is required to run this action.')
+  if (!idempotencyKey.trim()) throw new Error('An Idempotency-Key is required to run this project action.')
+  return payload<BackendApiRecord>(await request<BackendApiRecord>(
+    WMS_URL,
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/project/actions/${encodeURIComponent(actionId)}`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify({ version, inputs }),
+    },
+  ))
 }
 
 export async function setBackendProjectRole(accessToken: string, spaceId: string, roleId: string, userIds: string[]): Promise<BackendApiRecord> {

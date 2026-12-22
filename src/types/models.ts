@@ -136,7 +136,8 @@ export interface Team {
   workType?: WorkType
   // Phase 1: org-structure role this team plays. Null = uncategorized.
   // Resolved by src/lib/orgResolver.ts together with /config/orgStructure.
-  teamRoleId?: TeamRoleId | null
+  /** WMS team-role ids are template-defined strings; Firebase uses TeamRoleId values. */
+  teamRoleId?: string | null
   // Phase 1: work types this team specializes in. Empty unless teamRoleId === 'specialist'.
   // Free-form tenant-defined strings (e.g. '2D', '3D', 'Video', 'Copy').
   workTypes?: string[]
@@ -144,6 +145,8 @@ export interface Team {
 
 export interface Project {
   id: string
+  /** WMS project version used by project workflow action requests. */
+  backendProjectVersion?: number
   title: string
   description: string
   // ─── Owner retirement (Phase 2d) ─────────────────────────────────────────

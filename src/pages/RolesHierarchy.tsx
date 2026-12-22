@@ -16,16 +16,18 @@ import { createBackendCompanyRole, formatBackendRoleError, listBackendCompanyRol
 import type { BackendCompanyRole, BackendPermission, BackendRoleLevel } from '../lib/backendApi'
 import type { HierarchyLevel, ModuleGrant, RoleDef } from '../types/v2'
 import { BACKEND_MODULE_RIGHTS } from '../lib/backendPermissions'
-import { buildWmsRolePermissionList, findUnresolvedWmsHierarchyEntries, mapWmsCompanyRoles, serializeBackendHierarchy, serializeWmsHierarchyDraft, supportedWmsPermissionMap, wmsHierarchySaveDecision, wmsRolePermissionsChanged } from '../lib/wmsRoleMapping'
+import { buildWmsRolePermissionList, findDuplicateBackendHierarchyKeys, findUnresolvedWmsHierarchyEntries, mapWmsCompanyRoles, normalizeWmsCompanyRoleKey, serializeBackendHierarchy, serializeWmsHierarchyDraft, supportedWmsPermissionMap, validateWmsCompanyRoleDrafts, wmsHierarchySaveDecision, wmsRolePermissionsChanged } from '../lib/wmsRoleMapping'
 
 const WMS_MODULE_RIGHTS = BACKEND_MODULE_RIGHTS
 
 function companyRoleKey(role: RoleDef): string {
-  return role.id.trim().toLowerCase().replace(/-/g, '_')
+  return role.backendRoleId ? role.id : normalizeWmsCompanyRoleKey(role.label)
 }
 
 function matchingCompanyRole(companyRoles: BackendCompanyRole[], localRole: RoleDef) {
-  return companyRoles.find((role) => role.key === localRole.id) ?? companyRoles.find((role) => role.id === localRole.id)
+  return localRole.backendRoleId
+    ? companyRoles.find((role) => role.id === localRole.backendRoleId)
+    : undefined
 }
 
 // Phase 3: the "who and what they can touch" surface — N-level hierarchy +
@@ -187,11 +189,28 @@ export default function RolesHierarchy() {
         // Read immediately before saving so a prior successful/ambiguous request is
         // discovered by its stable WMS key instead of being created a second time.
         const existing = await listBackendCompanyRoles(token)
-        const rolesByKey = new Map<string, BackendCompanyRole>(existing.filter((role) => role.key).map((role) => [role.key!, role]))
+        const roleValidation = validateWmsCompanyRoleDrafts(roles, existing)
+        if (roleValidation) throw new Error(roleValidation)
+        const currentHierarchyDuplicates = findDuplicateBackendHierarchyKeys(backendLevels)
+        if (currentHierarchyDuplicates.length) {
+          throw new Error(`The saved WMS hierarchy contains duplicate role keys: ${currentHierarchyDuplicates.join(', ')}. Resolve them before changing role definitions.`)
+        }
+        const plannedRoleKeys = new Map(roles.map((role) => {
+          const persisted = matchingCompanyRole(existing, role)
+          return [role.id, persisted?.key ?? companyRoleKey(role)] as const
+        }))
+        const plannedHierarchy = hierarchyDecision.save
+          ? serializeBackendHierarchy(levels, roles, plannedRoleKeys)
+          : null
+        const duplicateHierarchyKeys = plannedHierarchy ? findDuplicateBackendHierarchyKeys(plannedHierarchy) : []
+        if (duplicateHierarchyKeys.length) {
+          throw new Error(`The hierarchy contains duplicate WMS role key${duplicateHierarchyKeys.length === 1 ? '' : 's'}: ${duplicateHierarchyKeys.join(', ')}.`)
+        }
         const failures: string[] = []
+        const createdByDraftId = new Map<string, BackendCompanyRole>()
         for (const role of roles) {
           const key = companyRoleKey(role)
-          let companyRole = matchingCompanyRole(existing, role) ?? rolesByKey.get(key)
+          let companyRole = matchingCompanyRole(existing, role)
           const permissions = buildWmsRolePermissionList(role, companyRole?.permissions ?? [], WMS_MODULE_RIGHTS, backendPermissions)
           if (!companyRole) {
             try {
@@ -200,8 +219,14 @@ export default function RolesHierarchy() {
               const idempotencyKey = pendingCreateKeys.current.get(actionKey) ?? crypto.randomUUID()
               pendingCreateKeys.current.set(actionKey, idempotencyKey)
               companyRole = await createBackendCompanyRole(token, createInput, idempotencyKey)
+              const createdRoleId = companyRole.id
+              const createdRoleKey = companyRole.key
+              if (!createdRoleId || !createdRoleKey) throw new Error('WMS did not return the created role ID and key.')
               pendingCreateKeys.current.delete(actionKey)
-              if (companyRole?.key) rolesByKey.set(companyRole.key, companyRole)
+              createdByDraftId.set(role.id, companyRole)
+              setRoleDraft((current) => (current ?? roles).map((draft) => draft.id === role.id
+                ? { ...draft, id: createdRoleKey, backendRoleId: createdRoleId }
+                : draft))
             } catch (createError) {
               failures.push(`${role.label}: ${formatBackendRoleError(createError)}`)
               continue
@@ -211,12 +236,10 @@ export default function RolesHierarchy() {
               if (companyRole.name !== role.label || (companyRole.description ?? '') !== (role.description ?? '')) {
                 companyRole = await patchBackendCompanyRole(token, companyRole.id, companyRole.version, { name: role.label, description: role.description ?? '', everyone: companyRole.everyone, allPermissions: companyRole.allPermissions })
                 if (!companyRole?.version) throw new Error('WMS did not return the updated role version; permissions were not changed.')
-                if (companyRole.key) rolesByKey.set(companyRole.key, companyRole)
               }
               if (!companyRole.allPermissions && wmsRolePermissionsChanged(companyRole.permissions ?? [], permissions, WMS_MODULE_RIGHTS, backendPermissions)) {
                 companyRole = await setBackendCompanyRolePermissions(token, companyRole.id, companyRole.version, permissions)
                 if (!companyRole?.version) throw new Error('WMS did not return the updated role version.')
-                if (companyRole.key) rolesByKey.set(companyRole.key, companyRole)
               }
             } catch (updateError) {
               failures.push(`${role.label}: ${formatBackendRoleError(updateError)}`)
@@ -227,6 +250,11 @@ export default function RolesHierarchy() {
         // this backend response (and its generated id), never the local draft.
         const refreshedRoles = await listBackendCompanyRoles(token)
         setBackendRoles(refreshedRoles)
+        const persistedDraftRoles = roles.map((role) => {
+          const created = createdByDraftId.get(role.id)
+          return created?.key ? { ...role, id: created.key, backendRoleId: created.id } : role
+        })
+        if (createdByDraftId.size) setRoleDraft(persistedDraftRoles)
         if (failures.length) {
           setError(`Some role changes were not saved: ${failures.join('; ')}`)
           return
@@ -246,12 +274,17 @@ export default function RolesHierarchy() {
         if (hierarchyDecision.save) {
           const roleKeys = new Map<string, string>()
           for (const role of roles) {
-            const savedRole = rolesByKey.get(role.id) ?? rolesByKey.get(companyRoleKey(role)) ?? refreshedRoles.find((candidate) => candidate.key === role.id)
+            const savedRole = role.backendRoleId
+              ? refreshedRoles.find((candidate) => candidate.id === role.backendRoleId)
+              : createdByDraftId.get(role.id) ?? refreshedRoles.find((candidate) => candidate.key === companyRoleKey(role))
             if (savedRole?.key) roleKeys.set(role.id, savedRole.key)
           }
-          await setBackendRoleLevels(token, serializeBackendHierarchy(levels, roles, roleKeys))
+          const hierarchy = serializeBackendHierarchy(levels, roles, roleKeys)
+          const duplicateKeys = findDuplicateBackendHierarchyKeys(hierarchy)
+          if (duplicateKeys.length) throw new Error(`The hierarchy contains duplicate WMS role keys: ${duplicateKeys.join(', ')}.`)
+          await setBackendRoleLevels(token, hierarchy)
         }
-        initialHierarchyDraft.current = serializeWmsHierarchyDraft(levels, roles)
+        initialHierarchyDraft.current = serializeWmsHierarchyDraft(levels, persistedDraftRoles)
       } else {
         await saveRoleHierarchy(user.uid, levels, roles)
       }
@@ -346,6 +379,7 @@ export default function RolesHierarchy() {
             roles={roles}
             onChangeLevels={setLevels}
             onChangeRoles={setRoles}
+            backendMode={backendMode}
           />
         </section>
 

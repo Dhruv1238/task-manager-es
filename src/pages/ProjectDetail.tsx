@@ -383,13 +383,16 @@ export default function ProjectDetail() {
   }, [users])
 
   const creatorUserId = project?.createdBy ?? ''
-  const creatorLookupAttempted = useRef<string | null>(null)
+  const projectLeadUserId = project?.leadUid ?? ''
+  const identityLookupsAttempted = useRef<Set<string>>(new Set())
   useEffect(() => {
-    if (!backendMode || !creatorUserId || userById.has(creatorUserId)) return
-    if (creatorLookupAttempted.current === creatorUserId) return
-    creatorLookupAttempted.current = creatorUserId
-    void getUsersByIds([creatorUserId])
-  }, [backendMode, creatorUserId, getUsersByIds, userById])
+    if (!backendMode) return
+    const unresolvedIds = Array.from(new Set([creatorUserId, projectLeadUserId].filter(Boolean)))
+      .filter((userId) => !userById.has(userId) && !identityLookupsAttempted.current.has(userId))
+    if (unresolvedIds.length === 0) return
+    for (const userId of unresolvedIds) identityLookupsAttempted.current.add(userId)
+    void getUsersByIds(unresolvedIds)
+  }, [backendMode, creatorUserId, projectLeadUserId, getUsersByIds, userById])
 
   const teamById = useMemo(() => {
     const m = new Map<string, Team>()
@@ -506,6 +509,20 @@ export default function ProjectDetail() {
     .map((id) => teamById.get(id))
     .filter(Boolean) as Team[]
 
+  async function refreshProjectAfterWorkflowAction() {
+    const token = localStorage.getItem('es_access_token')
+    if (!token) throw new Error('Your WMS session has expired. Reload the project to see its latest state.')
+    if (!project) throw new Error('The project is no longer available. Reload the page and try again.')
+    const refreshedId = project.id
+    const [space, latestProject] = await Promise.all([
+      getBackendSpace(token, refreshedId),
+      getBackendProject(token, refreshedId),
+    ])
+    setProject((current) => current?.id === refreshedId
+      ? { ...mapBackendProject(latestProject, space), attachments: current.attachments }
+      : current)
+  }
+
   async function handleAttachmentFiles(
     e: React.ChangeEvent<HTMLInputElement>,
     section?: 'corrigendum',
@@ -586,7 +603,7 @@ export default function ProjectDetail() {
 
       <div className="mt-4">
         <div data-tour-id="project-stage-banner">
-          <StageBanner project={project} />
+          <StageBanner project={project} onActionCompleted={refreshProjectAfterWorkflowAction} />
         </div>
       </div>
 

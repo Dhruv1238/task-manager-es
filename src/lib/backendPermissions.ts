@@ -1,3 +1,7 @@
+import { canPerform as evaluatorCanPerform } from './workflowEvaluator'
+import type { OrgStructure, Project, Team, User } from '../types/models'
+import type { Workflow } from '../types/workflow'
+
 /** Reads a WMS effective-access snapshot without coupling screens to its envelope. */
 type BackendRecord = Record<string, unknown>
 
@@ -73,4 +77,28 @@ export function hasBackendModuleAccess(access: unknown, moduleId: string, op: 'v
 /** Backend sessions must use WMS capability only; Firebase role grants apply only in Firebase mode. */
 export function canCreateProjectAction(backendMode: boolean, access: unknown, firebaseAllowed: boolean): boolean {
   return backendMode ? hasBackendModuleAccess(access, 'projects', 'create') : firebaseAllowed
+}
+
+/** Maps documented WMS company role keys to workflow global-role actors. */
+export function wmsWorkflowActorGlobalRole(roleKeys: readonly string[]): 'super_admin' | 'admin' | 'user' {
+  if (roleKeys.includes('super_admin')) return 'super_admin'
+  if (roleKeys.includes('admin')) return 'admin'
+  return 'user'
+}
+
+/** Evaluates a WMS-backed project action using the same project/workflow supplied by its caller. */
+export function canPerformWmsWorkflowAction(
+  project: Project,
+  workflow: Workflow,
+  user: User,
+  teams: Team[],
+  org: OrgStructure,
+  actionId: string,
+  roleKeys: readonly string[],
+): boolean {
+  return evaluatorCanPerform(project, workflow, user, teams, org, actionId, {
+    roles: [],
+    effective: null,
+    companyRoleKeys: new Set(roleKeys),
+  })
 }

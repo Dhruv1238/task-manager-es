@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Timestamp } from 'firebase/firestore'
 import Modal from '../ui/Modal'
 import UserPicker from '../ui/UserPicker'
@@ -7,6 +7,7 @@ import { useOrgStructure, useProjectWorkflow } from '../../contexts/AppConfigCon
 import { useAllUsers } from '../../hooks/useAllUsers'
 import { useAllTeams } from '../../hooks/useAllTeams'
 import { runWorkflowAction } from '../../lib/firestore'
+import { listBackendCompanyRoleHolderUserIdsByKey, takeBackendProjectAction } from '../../lib/backendApi'
 import { resolveTeamOfRoleOn } from '../../lib/orgResolver'
 import { resolveExactRoleHolders } from '../../lib/permissions/effectivePermissions'
 import type { Project, ProjectStatus, User } from '../../types/models'
@@ -17,6 +18,7 @@ interface Props {
   onClose: () => void
   project: Project
   action: StageAction | null
+  onActionCompleted?: () => Promise<void>
 }
 
 const STATUS_OPTIONS: ProjectStatus[] = [
@@ -40,18 +42,42 @@ const STATUS_OPTIONS: ProjectStatus[] = [
 //   select     → <select> from action.inputs.options
 //   status_select → <select> from action.inputs.options ∩ ProjectStatus
 //   user_picker → reuses ../ui/UserPicker, scoped by action.inputs.pickerScope
-export default function ActionModal({ open, onClose, project, action }: Props) {
+export default function ActionModal({ open, onClose, project, action, onActionCompleted }: Props) {
   const { user, profile } = useAuth()
   const org = useOrgStructure()
   const workflow = useProjectWorkflow(project)
   const { teams } = useAllTeams()
   const { users } = useAllUsers()
+  const accessToken = localStorage.getItem('es_access_token')
+  const backendMode = Boolean(accessToken)
+  const [backendGlobalRoleCandidateIds, setBackendGlobalRoleCandidateIds] = useState<Record<string, string[]>>({})
   const [values, setValues] = useState<Record<string, unknown>>({})
 
   const leadRoleName = workflow?.leadRoleName || org.leadRoleName
   const interpolatedLabel = action?.label.replace(/\{leadRoleName\}/g, leadRoleName) ?? ''
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const idempotencyKey = useRef<{ fingerprint: string; key: string } | null>(null)
+
+  const backendGlobalRoleScopes = useMemo(() => [...new Set((action?.inputs ?? [])
+    .filter((input) => input.type === 'user_picker' && input.pickerScope?.startsWith('global_role:'))
+    .map((input) => input.pickerScope!.slice('global_role:'.length)))], [action])
+
+  useEffect(() => {
+    if (!open || !backendMode || !accessToken || backendGlobalRoleScopes.length === 0) {
+      return
+    }
+    let cancelled = false
+    void Promise.all(backendGlobalRoleScopes.map(async (roleKey) => [
+      roleKey,
+      await listBackendCompanyRoleHolderUserIdsByKey(accessToken, roleKey),
+    ] as const)).then((entries) => {
+      if (!cancelled) setBackendGlobalRoleCandidateIds(Object.fromEntries(entries))
+    }).catch(() => {
+      if (!cancelled) setBackendGlobalRoleCandidateIds(Object.fromEntries(backendGlobalRoleScopes.map((roleKey) => [roleKey, []])))
+    })
+    return () => { cancelled = true }
+  }, [open, backendMode, accessToken, backendGlobalRoleScopes])
 
   useEffect(() => {
     if (!open) {
@@ -63,18 +89,25 @@ export default function ActionModal({ open, onClose, project, action }: Props) {
 
   const candidateUidsByInput = useMemo<Record<string, string[]>>(() => {
     if (!action) return {}
+    const attachedTeams = teams
+      .filter((team) => project.teamIds?.includes(team.id) || team.projectIds?.includes(project.id))
+      .map((team) => ({ ...team, projectIds: Array.from(new Set([...(team.projectIds ?? []), project.id])) }))
     const out: Record<string, string[]> = {}
     for (const input of action.inputs) {
       if (input.type !== 'user_picker' || !input.pickerScope) continue
-      out[input.id] = resolvePickerScope(input.pickerScope, project, teams, org, users)
+      const [scopeKind, scopeValue] = input.pickerScope.split(':')
+      out[input.id] = backendMode && scopeKind === 'global_role'
+        ? backendGlobalRoleCandidateIds[scopeValue ?? ''] ?? []
+        : resolvePickerScope(input.pickerScope, project, attachedTeams, org, users, backendMode)
     }
     return out
-  }, [action, project, teams, org, users])
+  }, [action, project, teams, org, users, backendMode, backendGlobalRoleCandidateIds])
 
   if (!action) return null
 
   async function handleSubmit() {
-    if (!user || !action) return
+    const backendMode = Boolean(localStorage.getItem('es_access_token'))
+    if ((!user && !profile) || !action) return
     // Lightweight client-side validation; the evaluator re-runs all checks.
     for (const input of action.inputs) {
       const raw = values[input.id]
@@ -88,7 +121,7 @@ export default function ActionModal({ open, onClose, project, action }: Props) {
     setSubmitting(true)
     setError(null)
     try {
-      const inputs = coerceInputs(action.inputs, values)
+      const inputs = coerceInputs(action.inputs, values, backendMode)
       const extras: Record<string, unknown> = {}
       // Denormalise the eligibility note onto project.eligibilityNote so the
       // banner blockquote and status modal can surface it without scanning
@@ -96,16 +129,29 @@ export default function ActionModal({ open, onClose, project, action }: Props) {
       if (typeof inputs.eligibilityNote === 'string') {
         extras.eligibilityNote = inputs.eligibilityNote
       }
-      await runWorkflowAction({
-        project,
-        user: profile ?? ({ uid: user.uid, displayName: user.email ?? 'User' } as User),
-        actionId: action.id,
-        inputs,
-        teams,
-        org,
-        users,
-        extras: Object.keys(extras).length ? extras : undefined,
-      })
+      if (backendMode) {
+        const token = localStorage.getItem('es_access_token')
+        if (!token) throw new Error('Your WMS session has expired. Sign in again before running this workflow action.')
+        if (typeof project.backendProjectVersion !== 'number') throw new Error('The current WMS project version is unavailable. Reload the project and try again.')
+        const fingerprint = JSON.stringify([project.id, action.id, project.backendProjectVersion, inputs])
+        const previous = idempotencyKey.current
+        const operationKey = previous?.fingerprint === fingerprint ? previous.key : crypto.randomUUID()
+        idempotencyKey.current = { fingerprint, key: operationKey }
+        await takeBackendProjectAction(token, project.id, action.id, project.backendProjectVersion, inputs, operationKey)
+        await onActionCompleted?.()
+      } else {
+        if (!user) throw new Error('Your session is unavailable. Sign in again before running this action.')
+        await runWorkflowAction({
+          project,
+          user: profile ?? ({ uid: user.uid, displayName: user.email ?? 'User' } as User),
+          actionId: action.id,
+          inputs,
+          teams,
+          org,
+          users,
+          extras: Object.keys(extras).length ? extras : undefined,
+        })
+      }
       onClose()
     } catch (e) {
       setError(e instanceof Error ? e.message : `Failed to ${interpolatedLabel}`)
@@ -144,7 +190,9 @@ export default function ActionModal({ open, onClose, project, action }: Props) {
             {renderField(
               input,
               values[input.id],
-              (v) => setValues((s) => ({ ...s, [input.id]: v })),
+              (v) => {
+                setValues((s) => ({ ...s, [input.id]: v }))
+              },
               candidateUidsByInput[input.id] ?? [],
               inputCls,
             )}
@@ -288,12 +336,13 @@ function renderField(
 function coerceInputs(
   inputs: ActionInput[],
   values: Record<string, unknown>,
+  backendMode = false,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const input of inputs) {
     const raw = values[input.id]
     if (raw === undefined || raw === null || raw === '') continue
-    if (input.type === 'date' && typeof raw === 'string') {
+    if (!backendMode && input.type === 'date' && typeof raw === 'string') {
       out[input.id] = Timestamp.fromDate(new Date(raw))
     } else {
       out[input.id] = raw
@@ -314,6 +363,7 @@ function resolvePickerScope(
   teams: import('../../types/models').Team[],
   org: import('../../types/models').OrgStructure,
   users: User[],
+  backendMode = false,
 ): string[] {
   const [kind, rest] = scope.split(':')
   if (kind === 'global_role') {
@@ -324,7 +374,7 @@ function resolvePickerScope(
   if (kind === 'team_role') {
     const [roleId, member] = (rest ?? '').split('/')
     const teamRoleId = roleId as ActorRef extends { kind: 'team_role'; role: infer R } ? R : never
-    const team = resolveTeamOfRoleOn(teamRoleId, project, teams, org)
+    const team = resolveTeamOfRoleOn(teamRoleId, project, teams, org, backendMode)
     if (!team) return []
     if (member === 'lead') return team.leadId ? [team.leadId] : []
     return team.memberIds

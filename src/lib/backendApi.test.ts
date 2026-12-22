@@ -4,12 +4,16 @@ import {
   getBackendProjectWorkflowVersion,
   getBackendSpace,
   getBackendTenderKpis,
+  listBackendCompanyRoles,
+  listBackendCompanyRoleHolderUserIdsByKey,
+  listBackendTeams,
   listBackendProjectWorkflowVersions,
   listBackendProjectWorkflows,
   mapBackendProject,
   mapBackendProjectWorkflowDocument,
   mapBackendProjectWorkflowRegistry,
   mapBackendWorkItem,
+  takeBackendProjectAction,
 } from './backendApi'
 
 describe('mapBackendWorkItem', () => {
@@ -120,6 +124,28 @@ describe('WMS project workflow reads', () => {
     expect(project.workflowVersionId).toBe('v2')
   })
 
+  it('selects the project-workflow version number independently of the space task-workflow pin', () => {
+    const project = mapBackendProject({
+      id: 'tender-space',
+      projectWorkflow: {
+        id: 'tender-project-workflow-id',
+        key: 'tender',
+        name: 'Tender',
+        versionId: 'tender-project-workflow-version-id',
+        versionNo: 1,
+      },
+    }, {
+      id: 'tender-space',
+      name: 'Tender',
+      pinnedWorkflowVersionId: 'unrelated-space-task-workflow-version-id',
+    })
+
+    expect(project.workflowId).toBe('tender-project-workflow-id')
+    expect(project.workflowVersionId).toBe('tender-project-workflow-version-id')
+    expect(project.workflowVersionNo).toBe(1)
+    expect(project.pinnedWorkflowVersionId).toBe('unrelated-space-task-workflow-version-id')
+  })
+
   it('maps createdByUserId independently from the project lead', () => {
     const mapped = mapBackendProject({ id: 'space-creator-test', createdByUserId: 'creator-user-id', leadUserId: 'lead-user-id' })
     expect(mapped.createdByUserId).toBe('creator-user-id')
@@ -207,5 +233,116 @@ describe('WMS project workflow reads', () => {
     expect(requestedUrls[0]).toContain(`/api/v1/project-workflows/${id}`)
     expect(requestedUrls[1]).toContain(`/api/v1/project-workflows/${id}/versions`)
     expect(requestedUrls[2]).toContain(`/api/v1/project-workflows/${id}/versions/2`)
+  })
+})
+
+describe('WMS project workflow actions', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('posts an allocation action with the project version, leadUid, bearer token and required idempotency key', async () => {
+    let requestedUrl = ''
+    let requestedInit: RequestInit | undefined
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requestedUrl = String(input)
+      requestedInit = init
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({ data: { version: 8, leadUserId: 'ums-user-42', stage: { id: 'allocated' } } }) }
+    }))
+    vi.stubGlobal('localStorage', { getItem: () => 'allocation-access-token', removeItem: vi.fn() })
+
+    await takeBackendProjectAction('allocation-access-token', 'space-42', 'allocate', 7, { leadUid: 'ums-user-42' }, 'allocation-operation-1')
+
+    expect(requestedUrl).toContain('/api/v1/spaces/space-42/project/actions/allocate')
+    const headers = new Headers(requestedInit?.headers)
+    expect(headers.get('Authorization')).toBe('Bearer allocation-access-token')
+    expect(headers.get('Idempotency-Key')).toBe('allocation-operation-1')
+    expect(JSON.parse(String(requestedInit?.body))).toEqual({ version: 7, inputs: { leadUid: 'ums-user-42' } })
+  })
+
+  it('posts any declared workflow action inputs without Firebase date objects', async () => {
+    let requestedUrl = ''
+    let requestedInit: RequestInit | undefined
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requestedUrl = String(input)
+      requestedInit = init
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({ data: { version: 9 } }) }
+    }))
+    vi.stubGlobal('localStorage', { getItem: () => 'workflow-access-token', removeItem: vi.fn() })
+
+    const inputs = { feedback: 'Please revise', eta: '2026-12-30', priority: 'high' }
+    await takeBackendProjectAction('workflow-access-token', 'space-42', 'request_rework', 8, inputs, 'workflow-action-1')
+
+    expect(requestedUrl).toContain('/api/v1/spaces/space-42/project/actions/request_rework')
+    expect(JSON.parse(String(requestedInit?.body))).toEqual({ version: 8, inputs })
+  })
+})
+
+describe('WMS held company roles', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('loads the authenticated user role keys through the documented heldBy query', async () => {
+    let requestedUrl = ''
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      requestedUrl = String(input)
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({ data: [
+        { id: 'role-1', key: 'super_admin', name: 'Super Admin', permissions: [], version: 1 },
+      ] }) }
+    }))
+    vi.stubGlobal('localStorage', { getItem: () => 'role-access-token', removeItem: vi.fn() })
+
+    const roles = await listBackendCompanyRoles('role-access-token', 'ums-user-1')
+
+    expect(requestedUrl).toContain('/api/v1/company-roles?heldBy=ums-user-1')
+    expect(roles.map((role) => role.key)).toEqual(['super_admin'])
+  })
+
+  it('resolves exact global_role holders by company-role key without treating super_admin as admin', async () => {
+    const requestedUrls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      requestedUrls.push(url)
+      const data = url.endsWith('/company-roles')
+        ? [
+            { id: 'admin-role-id', key: 'admin', name: 'Admin', permissions: [], version: 1 },
+            { id: 'super-admin-role-id', key: 'super_admin', name: 'Super Admin', permissions: [], version: 1 },
+          ]
+        : [{ userId: 'admin-user-id' }]
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({ data }) }
+    }))
+    vi.stubGlobal('localStorage', { getItem: () => 'token-role-holder-test', removeItem: vi.fn() })
+
+    await expect(listBackendCompanyRoleHolderUserIdsByKey('token-role-holder-test', 'admin'))
+      .resolves.toEqual(['admin-user-id'])
+    expect(requestedUrls).toHaveLength(2)
+    expect(requestedUrls[1]).toContain('/api/v1/company-roles/admin-role-id/holders')
+    expect(requestedUrls.some((url) => url.includes('super-admin-role-id'))).toBe(false)
+  })
+})
+
+describe('WMS workflow team-role resolution', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('maps documented team-role ids and read-only rosters onto external team ids', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      urls.push(url)
+      const data = url.includes('/api/v1/team-roles')
+        ? [{ id: 'validator', label: 'Validator', teamIds: ['team-external'] }]
+        : url.includes('/api/v1/teams/team-external/members')
+          ? [{ userId: 'team-member-1' }]
+          : [{ teamId: 'team-external', name: 'Review Team', leadUserId: 'team-lead-1' }]
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({ data }) }
+    }))
+    vi.stubGlobal('localStorage', { getItem: () => 'team-view-token', removeItem: vi.fn() })
+
+    const teams = await listBackendTeams('team-view-token')
+
+    expect(urls.some((url) => url.includes('/api/v1/team-roles'))).toBe(true)
+    expect(teams[0]).toMatchObject({
+      id: 'team-external',
+      teamRoleId: 'validator',
+      leadId: 'team-lead-1',
+      memberIds: ['team-lead-1', 'team-member-1'],
+    })
   })
 })

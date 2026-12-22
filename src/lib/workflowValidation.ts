@@ -8,7 +8,7 @@
  * Each issue carries a stable scope (workflow / stage / action / input) so
  * the side-editor's validation panel can build click-to-jump links.
  */
-import type { OrgStructure, TeamRoleId } from '../types/models'
+import type { OrgStructure } from '../types/models'
 import type {
   ActorRef,
   Stage,
@@ -384,7 +384,7 @@ function validateExtras(
   }
 }
 
-function teamRoleAvailable(role: TeamRoleId, org: OrgStructure): boolean {
+function teamRoleAvailable(role: string, org: OrgStructure): boolean {
   switch (role) {
     case 'coordinator':
       return org.teamRoles.hasCoordinator
@@ -392,10 +392,12 @@ function teamRoleAvailable(role: TeamRoleId, org: OrgStructure): boolean {
       return org.teamRoles.hasValidator
     case 'specialist':
       return org.teamRoles.hasSpecialist
+    default:
+      return false
   }
 }
 
-function humanizeTeamRole(role: TeamRoleId): string {
+function humanizeTeamRole(role: string): string {
   switch (role) {
     case 'coordinator':
       return 'Coordinator'
@@ -403,6 +405,8 @@ function humanizeTeamRole(role: TeamRoleId): string {
       return 'Validator'
     case 'specialist':
       return 'Specialist'
+    default:
+      return role.replace(/[_-]+/g, ' ')
   }
 }
 

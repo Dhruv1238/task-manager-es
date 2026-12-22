@@ -1,5 +1,5 @@
 import type { Timestamp } from 'firebase/firestore'
-import type { ProjectStatus, TeamRoleId } from './models'
+import type { ProjectStatus } from './models'
 import type { CanvasLayout, FieldCondition, Outcome } from './v2'
 
 // Sentinel doc id for the workflow-registry singleton, sibling of the
@@ -224,7 +224,7 @@ export interface StageAction {
 // Discriminated union — the evaluator dispatches on `kind`. Add a new kind
 // here and one matching case in workflowEvaluator.ts to extend the model.
 export type ActorRef =
-  | { kind: 'global_role'; role: 'super_admin' | 'admin' }
+  | { kind: 'global_role'; role: string }
   // The project-pinned lead (project.leadUid).
   | { kind: 'pipeline_role'; role: 'lead' }
   // A team playing a configured org role, scoped to the project's teams.
@@ -241,7 +241,7 @@ export type ActorRef =
   //     belongs to the team's lead — don't pester everyone else.
   | {
       kind: 'team_role'
-      role: TeamRoleId
+      role: string
       member: 'lead' | 'any'
       alsoAllow?: ActorRef[]
     }
