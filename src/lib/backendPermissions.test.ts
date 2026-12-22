@@ -1,7 +1,43 @@
 import { describe, expect, it } from 'vitest'
-import { hasBackendCapability, hasBackendItemPermission, hasBackendModuleAccess } from './backendPermissions'
+import { canCreateProjectAction, hasBackendCapability, hasBackendItemPermission, hasBackendModuleAccess } from './backendPermissions'
 
 describe('backend effective access', () => {
+  it('shows project creation from space_create capability even when allowed is null', () => {
+    const access = { permissions: [{
+      key: 'portal:work:space_create', capability: true, held: true,
+      scopes: ['TENANT'], reason: null, allowed: null,
+    }] }
+    expect(canCreateProjectAction(true, access, false)).toBe(true)
+    expect(hasBackendModuleAccess(access, 'projects', 'create')).toBe(true)
+  })
+
+  it('hides project creation when space_create is false or absent', () => {
+    expect(canCreateProjectAction(true, {
+      permissions: [{ key: 'portal:work:space_create', capability: false, held: true, allowed: null }],
+    }, true)).toBe(false)
+    expect(canCreateProjectAction(true, { permissions: [] }, true)).toBe(false)
+    expect(canCreateProjectAction(true, null, true)).toBe(false)
+  })
+
+  it('keeps Firebase project creation role checks in Firebase mode only', () => {
+    const access = { permissions: [{ key: 'portal:work:space_create', capability: false }] }
+    expect(canCreateProjectAction(false, access, true)).toBe(true)
+    expect(canCreateProjectAction(false, access, false)).toBe(false)
+    expect(canCreateProjectAction(true, access, true)).toBe(false)
+  })
+
+  it('separates project-workflow read from workflow management', () => {
+    const reader = { permissions: [{ key: 'portal:work:space_view', capability: true }] }
+    expect(hasBackendModuleAccess(reader, 'workflows', 'view')).toBe(true)
+    expect(hasBackendModuleAccess(reader, 'workflows', 'create')).toBe(false)
+    expect(hasBackendModuleAccess(reader, 'workflows', 'update')).toBe(false)
+
+    const manager = { permissions: [{ key: 'portal:work:workflow_manage', capability: true }] }
+    expect(hasBackendModuleAccess(manager, 'workflows', 'view')).toBe(false)
+    expect(hasBackendModuleAccess(manager, 'workflows', 'create')).toBe(true)
+    expect(hasBackendModuleAccess(manager, 'workflows', 'update')).toBe(true)
+  })
+
   it('uses capability for general visibility regardless of held or allowed', () => {
     expect(hasBackendCapability({ permissions: [{ key: 'portal:work:space_view', capability: true, held: false, allowed: false }] }, 'space_view')).toBe(true)
     expect(hasBackendCapability({ permissions: [{ key: 'portal:work:space_view', capability: true, held: false, allowed: null }] }, 'space_view')).toBe(true)

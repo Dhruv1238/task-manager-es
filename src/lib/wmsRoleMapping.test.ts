@@ -58,7 +58,7 @@ describe('WMS roles in Roles & access', () => {
 
   it('uses documented WMS keys and leaves unsupported CRUD operations unavailable', () => {
     expect(BACKEND_MODULE_RIGHTS.roles).toMatchObject({ view: 'space_view', create: 'role_define', update: 'role_define', delete: 'role_define' })
-    expect(BACKEND_MODULE_RIGHTS.workflows?.view).toBe('item_view')
+    expect(BACKEND_MODULE_RIGHTS.workflows?.view).toBe('space_view')
     expect(BACKEND_MODULE_RIGHTS.projects?.delete).toBeUndefined()
     expect(BACKEND_MODULE_RIGHTS.teams?.delete).toBeUndefined()
     expect(supportedMap.reports).toBeUndefined()

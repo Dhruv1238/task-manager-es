@@ -190,6 +190,8 @@ function RoleAssignModal({
 
 export default function AdminMembers() {
   const { user: firebaseUser, profile, backendAccess } = useAuth()
+  const firebaseUserId = firebaseUser?.uid
+  const firebaseUserEmail = firebaseUser?.email
   // Keep this page in REST mode for its lifetime even if an expired session
   // clears the token; a failed REST request must never switch to Firestore.
   const [backendMode] = useState(() => Boolean(localStorage.getItem('es_access_token')))
@@ -250,7 +252,7 @@ export default function AdminMembers() {
       }
       setBackendLoading(true)
       setBackendError(null)
-      const authenticatedUser = firebaseUser ? { userId: firebaseUser.uid, displayName: profile?.displayName, email: profile?.email ?? firebaseUser.email ?? '' } : undefined
+      const authenticatedUser = firebaseUserId ? { userId: firebaseUserId, displayName: profile?.displayName, email: profile?.email ?? firebaseUserEmail ?? '' } : undefined
       void listBackendMembers(token, { page: 0, size: 20, searchQuery: debouncedSearch, authenticatedUser }).then((page) => {
         if (cancelled) return
         setBackendMembers(page.members)
@@ -262,7 +264,7 @@ export default function AdminMembers() {
       }).finally(() => { if (!cancelled) setBackendLoading(false) })
     })
     return () => { cancelled = true }
-  }, [backendMode, debouncedSearch, firebaseUser?.uid, firebaseUser?.email, profile?.displayName, profile?.email])
+  }, [backendMode, debouncedSearch, firebaseUserId, firebaseUserEmail, profile?.displayName, profile?.email])
 
   useEffect(() => {
     const token = localStorage.getItem('es_access_token')

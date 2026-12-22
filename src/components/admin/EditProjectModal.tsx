@@ -93,7 +93,7 @@ export default function EditProjectModal({ open, onClose, project }: Props) {
     try {
       const backendToken = localStorage.getItem('es_access_token')
       if (backendToken) {
-        const version = (project as Project & { backendVersion?: number }).backendVersion
+        const version = (project as Project & { backendProjectVersion?: number }).backendProjectVersion
         if (version == null) throw new Error('Project version is missing. Reload the project and try again.')
         const toIso = (ts: Timestamp | null) => ts?.toDate().toISOString()
         await updateBackendProject(backendToken, project.id, version, {

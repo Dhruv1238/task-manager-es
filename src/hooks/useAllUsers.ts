@@ -16,7 +16,7 @@ export function useAllUsers() {
     setUsers([])
     setSearchError(null)
     setLoading(false)
-  }, [profile])
+  }, [])
   const searchUsers = useCallback(async (queryText: string) => {
     const token = localStorage.getItem('es_access_token')
     if (!token) {

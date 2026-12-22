@@ -55,7 +55,7 @@ export const BACKEND_MODULE_RIGHTS: Record<string, Partial<Record<'view' | 'crea
   // The role editor maps this read control to team_view; the administrative
   // member directory route has a separate role_assign guard.
   members: { view: 'team_view' },
-  workflows: { view: 'item_view', create: 'workflow_manage', update: 'workflow_manage' },
+  workflows: { view: 'space_view', create: 'workflow_manage', update: 'workflow_manage' },
   settings: { view: 'tenant_configure', update: 'tenant_configure' },
   // WMS role listing is readable with space_view; role management uses role_define.
   roles: { view: 'space_view', create: 'role_define', update: 'role_define', delete: 'role_define' },
@@ -68,4 +68,9 @@ export function hasBackendModuleAccess(access: unknown, moduleId: string, op: 'v
   return moduleId === 'teams' && op === 'view'
     ? granted || hasBackendCapability(access, 'role_assign')
     : granted
+}
+
+/** Backend sessions must use WMS capability only; Firebase role grants apply only in Firebase mode. */
+export function canCreateProjectAction(backendMode: boolean, access: unknown, firebaseAllowed: boolean): boolean {
+  return backendMode ? hasBackendModuleAccess(access, 'projects', 'create') : firebaseAllowed
 }

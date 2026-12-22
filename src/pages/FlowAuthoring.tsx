@@ -53,6 +53,7 @@ type TemplateChoice = 'blank' | 'basic' | 'sales-default' | 'collab-default'
 export default function FlowAuthoring() {
   const { id } = useParams<{ id: string }>()
   const [search] = useSearchParams()
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
   const { user } = useAuth()
   const navigate = useNavigate()
   const org = useOrgStructure()
@@ -117,7 +118,7 @@ export default function FlowAuthoring() {
     [wf, org, roles],
   )
 
-  const readOnly = Boolean(wf?.isSystemDefined) && !isNew
+  const readOnly = backendMode || (Boolean(wf?.isSystemDefined) && !isNew)
 
   const updateStage = useCallback((stage: Stage) => {
     setWf((prev) =>
@@ -217,7 +218,7 @@ export default function FlowAuthoring() {
   }, [])
 
   const handleDuplicate = useCallback(async () => {
-    if (!wf || !user) return
+    if (backendMode || !wf || !user) return
     setPublishing(true)
     try {
       const res = await duplicateSystemWorkflow(wf, user.uid)
@@ -228,10 +229,10 @@ export default function FlowAuthoring() {
     } finally {
       setPublishing(false)
     }
-  }, [wf, user, setWorkflowOptimistic, navigate])
+  }, [backendMode, wf, user, setWorkflowOptimistic, navigate])
 
   const handlePublish = useCallback(async () => {
-    if (!wf || !user || !validation.publishable) return
+    if (backendMode || !wf || !user || !validation.publishable) return
     setPublishing(true)
     setError(null)
     try {
@@ -250,7 +251,7 @@ export default function FlowAuthoring() {
     } finally {
       setPublishing(false)
     }
-  }, [wf, user, validation.publishable, isNew, setWorkflowOptimistic, setRegistryOptimistic, navigate])
+  }, [backendMode, wf, user, validation.publishable, isNew, setWorkflowOptimistic, setRegistryOptimistic, navigate])
 
   // Download the current flow as a single-workflow JSON export. Passing `org`
   // embeds the hierarchy roles the flow references so it stays portable.
@@ -271,6 +272,7 @@ export default function FlowAuthoring() {
   // flow's actors resolve. The workflow itself still publishes via the normal path.
   const handleImport = useCallback(
     (file: File) => {
+      if (backendMode) return
       const reader = new FileReader()
       reader.onload = () => {
         void (async () => {
@@ -331,7 +333,7 @@ export default function FlowAuthoring() {
       reader.onerror = () => setError('Could not read that file.')
       reader.readAsText(file)
     },
-    [isNew, wf, org, user, refreshOrg],
+    [backendMode, isNew, wf, org, user, refreshOrg],
   )
 
   // New mode, nothing chosen yet → the template chooser.
@@ -408,7 +410,7 @@ export default function FlowAuthoring() {
             onAddTerminal={() => addTask(true)}
             onPublish={handlePublish}
             onRenameFlow={readOnly ? undefined : (name) => setWf((p) => (p ? { ...p, displayName: name } : p))}
-            onDuplicate={readOnly ? handleDuplicate : undefined}
+            onDuplicate={backendMode ? undefined : readOnly ? handleDuplicate : undefined}
             onOpenSettings={readOnly ? undefined : () => setSettingsOpen(true)}
             onExport={handleExport}
             onImport={readOnly ? undefined : handleImport}

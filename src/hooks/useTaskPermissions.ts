@@ -35,9 +35,14 @@ export function useTaskPermissions(task: Task | null | undefined): TaskPermissio
 
   useEffect(() => {
     if (accessToken) {
-      setTeam(null)
-      setLoading(false)
-      return
+      let cancelled = false
+      queueMicrotask(() => {
+        if (!cancelled) {
+          setTeam(null)
+          setLoading(false)
+        }
+      })
+      return () => { cancelled = true }
     }
     if (!task?.teamId) {
       setTeam(null)
@@ -56,8 +61,11 @@ export function useTaskPermissions(task: Task | null | undefined): TaskPermissio
     if (!token || !task?.id) return
     const relevantRights = ['item_view', 'item_create', 'item_update', 'item_assign', 'item_transition', 'item_delete', 'item_estimate', 'comment_create', 'timelog_write']
     if (!relevantRights.some((right) => hasBackendCapability(backendAccess, right))) {
-      setItemAccessState({ taskId: task.id, access: null, error: null })
-      return
+      let cancelled = false
+      queueMicrotask(() => {
+        if (!cancelled) setItemAccessState({ taskId: task.id, access: null, error: null })
+      })
+      return () => { cancelled = true }
     }
     let cancelled = false
     void getEffectiveAccess(token, task.id).then((access) => {

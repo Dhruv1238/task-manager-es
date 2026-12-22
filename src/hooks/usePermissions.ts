@@ -277,5 +277,5 @@ export function usePermissions(projectId?: string, teamId?: string): Permissions
       team,
       loading: projectLoading || teamLoading || projectTeamsLoading,
     }
-  }, [profile, resolvedProfile, backendAccess, backendMode, org, workflow, project, team, projectTeams, projectLoading, teamLoading, projectTeamsLoading])
+  }, [profile, resolvedProfile, backendAccess, backendMode, effectiveUid, org, workflow, project, team, projectTeams, projectLoading, teamLoading, projectTeamsLoading])
 }

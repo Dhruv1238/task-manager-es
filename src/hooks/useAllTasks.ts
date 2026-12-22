@@ -43,10 +43,14 @@ export function useAllTasks() {
       return () => { cancelled = true }
     }
     if (!__IS_SANDBOX__) {
-      setTasks([])
-      setError('Backend session required to load tasks.')
-      setLoading(false)
-      return
+      let cancelled = false
+      queueMicrotask(() => {
+        if (cancelled) return
+        setTasks([])
+        setError('Backend session required to load tasks.')
+        setLoading(false)
+      })
+      return () => { cancelled = true }
     }
     setLoading(true)
     return onSnapshot(

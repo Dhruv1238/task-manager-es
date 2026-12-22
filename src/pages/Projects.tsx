@@ -18,13 +18,13 @@ import { useAllUsers } from '../hooks/useAllUsers'
 import { useAuth } from '../contexts/AuthContext'
 import { usePermissions } from '../hooks/usePermissions'
 import {
-  useActiveWorkflows,
   useCreateProjectLabel,
   useProjectWorkflow,
   useWorkflow,
   useFeature,
   useCorrigendumSectionName,
 } from '../contexts/AppConfigContext'
+import { useActiveWorkflows } from '../hooks/useActiveWorkflows'
 import { usePaginatedQuery } from '../hooks/usePaginatedQuery'
 import AdminActionBar from '../components/admin/AdminActionBar'
 import SearchInput from '../components/ui/SearchInput'

@@ -74,33 +74,47 @@ export default function NewMemberModal({ open, onClose, onCreated, onBackendCrea
   const canPickRole = backendMode ? canAssignBackendRole : isSuperAdmin
 
   useEffect(() => {
-    if (open) {
-      if (!pendingUserId) setRoleIds(!backendMode && mostBasicId ? [mostBasicId] : [])
-    } else if (!pendingUserId || result) {
-      setEmail('')
-      setDisplayName('')
-      setRoleIds([])
-      setError(null)
-      setSubmitting(false)
-      setResult(null)
-      setCopied(false)
-      setBackendRoles([])
-      setPendingUserId(null)
-      setMembershipAdded(false)
-      setPrincipalResolved(false)
-    } else {
-      setError(null)
-    }
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      if (open) {
+        if (!pendingUserId) setRoleIds(!backendMode && mostBasicId ? [mostBasicId] : [])
+      } else if (!pendingUserId || result) {
+        setEmail('')
+        setDisplayName('')
+        setRoleIds([])
+        setError(null)
+        setSubmitting(false)
+        setResult(null)
+        setCopied(false)
+        setBackendRoles([])
+        setPendingUserId(null)
+        setMembershipAdded(false)
+        setPrincipalResolved(false)
+      } else {
+        setError(null)
+      }
+    })
+    return () => { cancelled = true }
   }, [open, mostBasicId, backendMode, pendingUserId, result])
 
   useEffect(() => {
     if (!open || !backendMode || !canAssignBackendRole) return
     const token = localStorage.getItem('es_access_token')
     if (!token) return
-    setBackendRolesLoading(true)
-    void listBackendCompanyRoles(token).then(setBackendRoles).catch((loadError) => {
-      setError(loadError instanceof Error ? loadError.message : 'Could not load WMS company roles.')
-    }).finally(() => setBackendRolesLoading(false))
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      setBackendRolesLoading(true)
+      void listBackendCompanyRoles(token).then((roles) => {
+        if (!cancelled) setBackendRoles(roles)
+      }).catch((loadError) => {
+        if (!cancelled) setError(loadError instanceof Error ? loadError.message : 'Could not load WMS company roles.')
+      }).finally(() => {
+        if (!cancelled) setBackendRolesLoading(false)
+      })
+    })
+    return () => { cancelled = true }
   }, [open, backendMode, canAssignBackendRole])
 
   async function handleSubmit() {

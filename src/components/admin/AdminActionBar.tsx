@@ -6,7 +6,7 @@ import NewMemberModal from './NewMemberModal'
 import NewProjectModal from './NewProjectModal'
 import NewTeamModal from './NewTeamModal'
 import { usePermissions } from '../../hooks/usePermissions'
-import { hasBackendCapability } from '../../lib/backendPermissions'
+import { canCreateProjectAction, hasBackendCapability } from '../../lib/backendPermissions'
 import type { CreateMemberResult } from '../../lib/createMember'
 
 interface Props {
@@ -27,7 +27,7 @@ export default function AdminActionBar({ className = '', memberCreationBlocked =
   const [seedError, setSeedError] = useState<string | null>(null)
 
   const { isAdmin, isSuperAdmin, can } = usePermissions()
-  const canCreateProject = isSuperAdmin || can('projects', 'create')
+  const canCreateProject = canCreateProjectAction(backendMode, backendAccess, isSuperAdmin || can('projects', 'create'))
   const canCreateTeam = isAdmin || can('teams', 'create')
   const canCreateMember = backendMode
     ? hasBackendCapability(backendAccess, 'role_assign')

@@ -157,7 +157,7 @@ function App() {
           {/* Workflow authoring is config-driven (workflows module). The flow
             * canvas resolves all three paths (lazy chunk): /admin/workflows/new
             * (no :id) → new-flow creation; the edit paths → edit/view that flow. */}
-          <Route element={<RequireAccess module="workflows" />}>
+          <Route element={<RequireAccess module="workflows" backendPermission="workflow_manage" />}>
             <Route
               path="/admin/workflows/new"
               element={
@@ -174,6 +174,8 @@ function App() {
                 </Suspense>
               }
             />
+          </Route>
+          <Route element={<RequireAccess module="workflows" backendPermission="space_view" />}>
             <Route
               path="/admin/flow/:id"
               element={

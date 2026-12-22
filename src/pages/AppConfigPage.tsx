@@ -457,6 +457,55 @@ interface OperationRow {
 }
 
 function WorkflowsSection({ adminUid }: { adminUid: string | null }) {
+  const { backendMode } = useAppConfigContext()
+  return backendMode ? <WmsWorkflowsSection /> : <FirebaseWorkflowsSection adminUid={adminUid} />
+}
+
+function WmsWorkflowsSection() {
+  const { backendWorkflowCatalog, backendWorkflowLoading, backendWorkflowError } = useAppConfigContext()
+  return (
+    <section className="mb-6 rounded-2xl border border-line bg-fill-1 p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-fg">Workflows</h2>
+          <p className="mt-1 text-sm text-fg-subtle">Project workflows available from WMS.</p>
+        </div>
+      </div>
+      {backendWorkflowLoading ? (
+        <div role="status" className="mt-4 flex items-center gap-3 rounded-xl border border-line bg-card px-4 py-6 text-sm text-fg-subtle">
+          <div className="h-4 w-4 animate-spin rounded-full border-2 border-line-strong border-t-fg-strong" />
+          Loading workflows…
+        </div>
+      ) : backendWorkflowError ? (
+        <p role="alert" className="mt-4 rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-3 py-2 text-sm text-tone-danger-fg">
+          Could not load WMS workflows: {backendWorkflowError}
+        </p>
+      ) : backendWorkflowCatalog.length === 0 ? (
+        <p role="status" className="mt-4 rounded-xl border border-line bg-card px-4 py-6 text-sm text-fg-subtle">
+          No project workflows are available in WMS yet.
+        </p>
+      ) : (
+        <div className="mt-4 space-y-2">
+          {backendWorkflowCatalog.map((workflow) => (
+            <div key={workflow.id} className="flex items-center justify-between gap-3 rounded-xl border border-line bg-card p-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium text-fg">{workflow.name}</span>
+                  <code className="rounded bg-fill-2 px-1.5 py-0.5 text-[10px] text-fg-subtle">{workflow.key}</code>
+                  {workflow.defaultWorkflow && workflow.active && <span className="rounded-full border border-brand-edge bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand">Default</span>}
+                </div>
+                <div className="mt-0.5 text-xs text-fg-subtle">v{workflow.currentVersionNo ?? '—'} · {workflow.active ? 'Active' : 'Inactive'}</div>
+              </div>
+              <span className="text-xs text-fg-subtle">Read only</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function FirebaseWorkflowsSection({ adminUid }: { adminUid: string | null }) {
   const {
     workflowRegistry,
     workflowsById,

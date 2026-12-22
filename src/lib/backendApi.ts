@@ -1,5 +1,6 @@
 import { Timestamp } from 'firebase/firestore'
 import type { Attachment, Project, Task, Team, TimeEntry, User } from '../types/models'
+import type { FlowType, Stage, Workflow, WorkflowRegistry } from '../types/workflow'
 import { MAX_TIME_ENTRY_MINUTES } from './duration'
 
 const UMS_URL = import.meta.env.VITE_UMS_BASE_URL ?? 'https://user-mgt-svc-stg.eventstrat.ai'
@@ -70,7 +71,7 @@ export interface BackendProfile extends User {
 }
 
 export interface BackendStatus { id?: string; key?: string; name?: string }
-export interface BackendNamedType { id?: string; key?: string; name?: string }
+export interface BackendNamedType { id?: string; key?: string; name?: string; versionId?: string; versionNo?: number }
 export interface BackendMemberReference extends Record<string, unknown> { id?: string; userId?: string; displayName?: string }
 export interface BackendRoleAssignment extends Record<string, unknown> { id?: string; multiple?: boolean; userIds?: string[]; teamIds?: string[] }
 export interface BackendPage { next?: string | null; nextCursor?: string | null; nextBefore?: string | null; hasMore?: boolean }
@@ -84,7 +85,7 @@ export interface BackendApiRecord extends Record<string, unknown> {
   parentId?: string | null; parentTaskId?: string | null; parentTeamId?: string | null
   assigneeUserId?: string | null; assigneeId?: string | null; assigneeName?: string
   assignee?: BackendMemberReference & { displayName?: string }
-  reporterUserId?: string; createdBy?: string; createdAt?: BackendDate; createdDate?: BackendDate; completedAt?: BackendDate
+  reporterUserId?: string; createdBy?: string; createdByUserId?: string | null; createdAt?: BackendDate; createdDate?: BackendDate; completedAt?: BackendDate
   updatedAt?: BackendDate; updatedDate?: BackendDate; dueAt?: BackendDate; dueDate?: BackendDate
   minutes?: number; startedAt?: BackendDate; spentOn?: string; reversesEntryId?: string; billable?: boolean
   startsAt?: BackendDate; endsAt?: BackendDate; version?: number
@@ -114,7 +115,80 @@ export interface BackendApiRecord extends Record<string, unknown> {
 }
 
 export interface BackendWorkItem extends BackendApiRecord { id: string; title?: string; name?: string }
-export interface BackendProject extends BackendApiRecord { id?: string; spaceId?: string }
+export interface BackendProject extends BackendApiRecord { id?: string; spaceId?: string; createdByUserId?: string | null }
+export interface BackendSpaceMetadata extends BackendApiRecord {
+  id: string
+  name: string
+  description?: string
+  startsAt?: BackendDate
+  endsAt?: BackendDate
+  lifecycle?: string
+  version?: number
+  pinnedWorkflowVersionId?: string | null
+}
+export interface BackendProjectWorkflow extends Record<string, unknown> {
+  id: string
+  key: string
+  name: string
+  active: boolean
+  defaultWorkflow: boolean
+  currentVersionId?: string
+  currentVersionNo?: number
+  description?: string
+  flowType?: string
+}
+export interface BackendProjectWorkflowVersion extends Record<string, unknown> {
+  id: string
+  workflowId: string
+  versionNo: number
+  publishedAt?: string
+  contentHash?: string
+}
+export interface BackendProjectWorkflowDocument extends Record<string, unknown> {
+  workflow: BackendProjectWorkflow
+  version: BackendProjectWorkflowVersion
+  document: unknown
+}
+
+export function mapBackendProjectWorkflowRegistry(workflows: BackendProjectWorkflow[]): WorkflowRegistry {
+  const activeWorkflowIds = workflows.filter((workflow) => workflow.active).map((workflow) => workflow.id)
+  return {
+    version: 0,
+    updatedAt: Timestamp.fromMillis(0),
+    updatedBy: '',
+    activeWorkflowIds,
+    defaultWorkflowId: workflows.find((workflow) => workflow.active && workflow.defaultWorkflow)?.id ?? null,
+  }
+}
+
+export function mapBackendProjectWorkflowDocument(response: BackendProjectWorkflowDocument): Workflow {
+  const document = isRecord(response.document) && isRecord(response.document.workflow)
+    ? response.document.workflow
+    : response.document
+  if (!isRecord(document) || !Array.isArray(document.stages)) {
+    throw new Error(`WMS workflow ${response.workflow.key} has no compatible stage document.`)
+  }
+  const rawFlowType = document.flowType ?? response.workflow.flowType
+  if (rawFlowType !== 'collaborative' && rawFlowType !== 'individual' && rawFlowType !== 'basic') {
+    throw new Error(`WMS workflow ${response.workflow.key} has an unsupported flow type.`)
+  }
+  const flowType: FlowType = rawFlowType
+  const publishedAt = response.version.publishedAt ? Date.parse(response.version.publishedAt) : Number.NaN
+  return {
+    ...(document as Partial<Workflow>),
+    id: response.workflow.id,
+    backendWorkflowKey: response.workflow.key,
+    displayName: response.workflow.name,
+    flowType,
+    leadRoleName: typeof document.leadRoleName === 'string' ? document.leadRoleName : '',
+    isSystemDefined: false,
+    stages: document.stages as Stage[],
+    version: response.version.versionNo,
+    updatedAt: Number.isFinite(publishedAt) ? Timestamp.fromMillis(publishedAt) : Timestamp.fromMillis(0),
+    updatedBy: typeof document.updatedBy === 'string' ? document.updatedBy : '',
+    description: typeof document.description === 'string' ? document.description : response.workflow.description,
+  }
+}
 /** Principal.id is internal; externalSubject is the group/team ID accepted by team routes. */
 export interface BackendGroup extends BackendApiRecord { id: string; externalSubject: string }
 export interface BackendTeamViewRecord extends BackendApiRecord { teamId: string; name: string; leadUserId?: string | null; status?: string }
@@ -149,7 +223,16 @@ export interface TenderKpiReport {
 export interface TenderKpiFilters { projectWorkflowId?: string; includeEscalation?: boolean; onTimeMonth?: string; rosterMonth?: string }
 export interface BackendProjectHistoryEvent extends BackendApiRecord { kind?: string; occurredAt?: BackendDate; actorUserId?: string; detail?: unknown }
 export interface BackendMappedTask extends Task { version?: number; fields?: Record<string, unknown> }
-export interface BackendMappedProject extends Project { stageId?: string; stageName?: string; backendVersion?: number }
+export interface BackendMappedProject extends Project {
+  createdByUserId?: string | null
+  stageId?: string
+  stageName?: string
+  counters?: Record<string, number>
+  backendSpaceVersion?: number
+  backendProjectVersion?: number
+  pinnedWorkflowVersionId?: string | null
+  backendSpaceLifecycle?: string
+}
 export interface BackendMappedTeam extends Team { backendPrincipalId: string; parentTeamId?: string | null; backendTeamRoleId?: string | null }
 
 function stableRequestKey(scope: string, value: unknown): string {
@@ -426,7 +509,9 @@ export async function mapBackendWorkItems(accessToken: string, items: BackendApi
   })
 }
 
-export function mapBackendProject(project: BackendProject): BackendMappedProject {
+export function mapBackendProject(project: BackendProject): BackendMappedProject
+export function mapBackendProject(project: BackendProject, space: BackendSpaceMetadata): BackendMappedProject
+export function mapBackendProject(project: BackendProject, space?: BackendSpaceMetadata): BackendMappedProject {
   const roles = project.roles ?? []
   const roleAssignments = project.roleAssignments ?? roles.reduce<Record<string, string | string[]>>((assignments, role) => {
     if (typeof role.id !== 'string') return assignments
@@ -441,12 +526,14 @@ export function mapBackendProject(project: BackendProject): BackendMappedProject
   return {
     ...project,
     id: project.id ?? project.spaceId ?? '',
-    title: project.title ?? project.name ?? project.key ?? 'Untitled project',
-    description: project.description ?? '',
+    title: project.title ?? project.name ?? space?.name ?? project.key ?? 'Untitled project',
+    description: project.description ?? space?.description ?? '',
     status: String(statusObject?.id ?? statusObject?.key ?? project.status ?? 'in_progress').toLowerCase(),
     workflowId: project.projectWorkflow?.id ?? project.workflowId ?? '',
+    workflowVersionId: project.projectWorkflow?.versionId,
+    workflowVersionNo: project.projectWorkflow?.versionNo,
     currentStageId: project.stage?.id ?? project.currentStageId ?? '',
-    createdBy: project.createdBy ?? project.leadUserId ?? '',
+    createdBy: project.createdByUserId === null ? '' : project.createdByUserId ?? project.createdBy ?? '',
     teamIds: project.teamIds ?? [],
     createdAt,
     updatedAt,
@@ -459,9 +546,12 @@ export function mapBackendProject(project: BackendProject): BackendMappedProject
     }),
     stageId: project.stage?.id ?? project.currentStageId ?? '',
     stageName: project.stage?.name ?? '',
-    ...(timestampFrom(project.startsAt) ? { submissionDate: timestampFrom(project.startsAt) } : {}),
-    ...(timestampFrom(project.endsAt) ? { deadline: timestampFrom(project.endsAt), presentationDate: timestampFrom(project.endsAt) } : {}),
-    backendVersion: project.version,
+    ...(timestampFrom(project.startsAt ?? space?.startsAt) ? { submissionDate: timestampFrom(project.startsAt ?? space?.startsAt) } : {}),
+    ...(timestampFrom(project.endsAt ?? space?.endsAt) ? { deadline: timestampFrom(project.endsAt ?? space?.endsAt), presentationDate: timestampFrom(project.endsAt ?? space?.endsAt) } : {}),
+    backendSpaceVersion: space?.version,
+    backendProjectVersion: project.version,
+    pinnedWorkflowVersionId: space?.pinnedWorkflowVersionId,
+    backendSpaceLifecycle: space?.lifecycle,
     projectHistory: [],
   }
 }
@@ -1465,8 +1555,52 @@ export async function listBackendProjects(accessToken: string, options: { q?: st
   return { projects, nextCursor }
 }
 
+export async function listBackendProjectWorkflows(accessToken: string): Promise<BackendProjectWorkflow[]> {
+  const data = payload<unknown>(await request<unknown>(WMS_URL, '/api/v1/project-workflows', { headers: { Authorization: `Bearer ${accessToken}` } }))
+  if (!Array.isArray(data)) throw new Error('WMS returned an invalid project workflow catalogue.')
+  const rows = asRecordArray(data).filter((row): row is BackendProjectWorkflow =>
+    typeof row.id === 'string' && typeof row.key === 'string' && typeof row.name === 'string' &&
+    typeof row.active === 'boolean' && typeof row.defaultWorkflow === 'boolean',
+  )
+  if (rows.length !== data.length) throw new Error('WMS returned incomplete project workflow metadata.')
+  return rows
+}
+
+export async function getBackendProjectWorkflow(accessToken: string, workflowId: string): Promise<BackendProjectWorkflowDocument> {
+  const data = payload<unknown>(await request<unknown>(WMS_URL, `/api/v1/project-workflows/${encodeURIComponent(workflowId)}`, { headers: { Authorization: `Bearer ${accessToken}` } }))
+  if (!isRecord(data) || !isRecord(data.workflow) || !isRecord(data.version) || !('document' in data)) {
+    throw new Error('WMS returned an invalid project workflow document response.')
+  }
+  return data as unknown as BackendProjectWorkflowDocument
+}
+
+export async function listBackendProjectWorkflowVersions(accessToken: string, workflowId: string): Promise<BackendProjectWorkflowVersion[]> {
+  const data = payload<unknown>(await request<unknown>(WMS_URL, `/api/v1/project-workflows/${encodeURIComponent(workflowId)}/versions`, { headers: { Authorization: `Bearer ${accessToken}` } }))
+  if (!Array.isArray(data)) throw new Error('WMS returned an invalid project workflow version list.')
+  const rows = asRecordArray(data).filter((row): row is BackendProjectWorkflowVersion =>
+    typeof row.id === 'string' && typeof row.workflowId === 'string' && typeof row.versionNo === 'number',
+  )
+  if (rows.length !== data.length) throw new Error('WMS returned incomplete project workflow version metadata.')
+  return rows
+}
+
+export async function getBackendProjectWorkflowVersion(accessToken: string, workflowId: string, versionNo: number): Promise<BackendProjectWorkflowDocument> {
+  if (!Number.isInteger(versionNo) || versionNo < 1) throw new Error('Workflow version must be a positive integer.')
+  const data = payload<unknown>(await request<unknown>(WMS_URL, `/api/v1/project-workflows/${encodeURIComponent(workflowId)}/versions/${versionNo}`, { headers: { Authorization: `Bearer ${accessToken}` } }))
+  if (!isRecord(data) || !isRecord(data.workflow) || !isRecord(data.version) || !('document' in data)) {
+    throw new Error('WMS returned an invalid project workflow version response.')
+  }
+  return data as unknown as BackendProjectWorkflowDocument
+}
+
 export async function getBackendProject(accessToken: string, spaceId: string): Promise<BackendApiRecord> {
   return payload<BackendApiRecord>(await request<BackendApiRecord>(WMS_URL, `/api/v1/spaces/${encodeURIComponent(spaceId)}/project`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  }))
+}
+
+export async function getBackendSpace(accessToken: string, spaceId: string): Promise<BackendSpaceMetadata> {
+  return payload<BackendSpaceMetadata>(await request<BackendSpaceMetadata>(WMS_URL, `/api/v1/spaces/${encodeURIComponent(spaceId)}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   }))
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { calculateUserPickerPopoverPosition } from './UserPicker'
+import { calculateUserPickerPopoverPosition } from '../../lib/userPickerPopover'
 
 describe('UserPicker dropdown positioning', () => {
   it('uses the full picker width instead of a narrow multi-select chevron width', () => {

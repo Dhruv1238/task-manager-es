@@ -91,6 +91,8 @@ export interface WorkflowStatusOption {
 
 export interface Workflow {
   id: string
+  // WMS workflow key is distinct from the UUID used as id.
+  backendWorkflowKey?: string
   displayName: string
   flowType: FlowType
   // Optional per-workflow override of `orgStructure.leadRoleName`. Empty string

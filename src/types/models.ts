@@ -181,6 +181,8 @@ export interface Project {
   // workflow. Kept as a denormalized convenience for Firestore queries; the
   // authoritative source for stage/action/role info is `pinnedWorkflow`.
   workflowId: string
+  workflowVersionId?: string
+  workflowVersionNo?: number
   // Phase 2c: snapshot of the workflow doc at project creation time. Once set,
   // never updated — workflow edits never affect in-flight projects. All
   // workflow readers (StageBanner, ActionModal, etc.) prefer this over

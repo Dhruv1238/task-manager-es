@@ -15,6 +15,16 @@ import { DEFAULT_ORG_STRUCTURE } from '../types/models'
 import type { Workflow, WorkflowRegistry } from '../types/workflow'
 import { WORKFLOW_REGISTRY_ID } from '../types/workflow'
 import { useAuth } from './AuthContext'
+import {
+  getBackendProjectWorkflow,
+  getBackendProjectWorkflowVersion,
+  listBackendProjectWorkflows,
+  mapBackendProjectWorkflowDocument,
+  mapBackendProjectWorkflowRegistry,
+  type BackendProjectWorkflow,
+} from '../lib/backendApi'
+import { hasBackendCapability } from '../lib/backendPermissions'
+import { defaultWorkflowId, selectWorkflowSource } from '../lib/workflowReadModel'
 
 // Bumped v1→v2 when chat became enabled-by-default: invalidates any cached
 // appConfig still holding the old `features.chat: false`, so the new default
@@ -363,6 +373,15 @@ export function getWorkflowSnapshot(workflowId: string): Workflow | null {
 // ─── Context ──────────────────────────────────────────────────────────────
 
 interface AppConfigContextValue {
+  backendMode: boolean
+  backendWorkflowCatalog: BackendProjectWorkflow[]
+  backendWorkflowRegistry: WorkflowRegistry
+  backendWorkflowsById: Record<string, Workflow>
+  backendWorkflowVersionsByKey: Record<string, Workflow>
+  backendWorkflowLoading: boolean
+  backendWorkflowError: string | null
+  ensureBackendWorkflow: (id: string) => Promise<Workflow | null>
+  ensureBackendWorkflowVersion: (id: string, versionNo: number) => Promise<Workflow | null>
   config: AppConfig
   orgStructure: OrgStructure
   workflowRegistry: WorkflowRegistry
@@ -400,7 +419,18 @@ interface AppConfigContextValue {
 const AppConfigContext = createContext<AppConfigContextValue | undefined>(undefined)
 
 export function AppConfigProvider({ children }: { children: ReactNode }) {
-  const { user, loading: authLoading } = useAuth()
+  const { user, loading: authLoading, backendAccess } = useAuth()
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
+  const [backendWorkflowCatalog, setBackendWorkflowCatalog] = useState<BackendProjectWorkflow[]>([])
+  const [backendWorkflowsById, setBackendWorkflowsById] = useState<Record<string, Workflow>>({})
+  const [backendWorkflowRegistry, setBackendWorkflowRegistry] = useState<WorkflowRegistry>(DEFAULT_WORKFLOW_REGISTRY)
+  const [backendWorkflowLoading, setBackendWorkflowLoading] = useState(backendMode)
+  const [backendWorkflowError, setBackendWorkflowError] = useState<string | null>(null)
+  const [backendWorkflowVersionsByKey, setBackendWorkflowVersionsByKey] = useState<Record<string, Workflow>>({})
+  const backendWorkflowGeneration = useRef(0)
+  const backendWorkflowInFlight = useRef(new Map<string, Promise<Workflow | null>>())
+  const backendWorkflowVersionCache = useRef(new Map<string, Workflow>())
+  const backendWorkflowsByIdRef = useRef<Record<string, Workflow>>({})
   const [config, setConfig] = useState<AppConfig>(() => readCache()?.config ?? DEFAULT_APP_CONFIG)
   const [orgStructure, setOrgStructure] = useState<OrgStructure>(
     () => readOrgCache()?.org ?? DEFAULT_ORG_STRUCTURE,
@@ -467,6 +497,95 @@ export function AppConfigProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const refreshBackendWorkflows = useCallback(async () => {
+    const generation = ++backendWorkflowGeneration.current
+    const token = localStorage.getItem('es_access_token')
+    setBackendWorkflowLoading(true)
+    setBackendWorkflowError(null)
+    setBackendWorkflowCatalog([])
+    setBackendWorkflowRegistry(DEFAULT_WORKFLOW_REGISTRY)
+    backendWorkflowsByIdRef.current = {}
+    setBackendWorkflowsById({})
+    setBackendWorkflowVersionsByKey({})
+    backendWorkflowVersionCache.current.clear()
+    try {
+      if (!backendMode || !token) throw new Error('WMS session is unavailable.')
+      if (!hasBackendCapability(backendAccess, 'space_view')) throw new Error('WMS space_view permission is required to read project workflows.')
+      const catalog = await listBackendProjectWorkflows(token)
+      const active = catalog.filter((workflow) => workflow.active)
+      const loaded = await Promise.all(active.map(async (workflow) => {
+        const document = await getBackendProjectWorkflow(token, workflow.id)
+        return mapBackendProjectWorkflowDocument(document)
+      }))
+      if (generation !== backendWorkflowGeneration.current || token !== localStorage.getItem('es_access_token')) return
+      setBackendWorkflowCatalog(catalog)
+      setBackendWorkflowRegistry(mapBackendProjectWorkflowRegistry(catalog))
+      const loadedById = Object.fromEntries(loaded.map((workflow) => [workflow.id, workflow]))
+      backendWorkflowsByIdRef.current = loadedById
+      setBackendWorkflowsById(loadedById)
+    } catch (error) {
+      if (generation !== backendWorkflowGeneration.current) return
+      setBackendWorkflowCatalog([])
+      setBackendWorkflowRegistry(DEFAULT_WORKFLOW_REGISTRY)
+      backendWorkflowsByIdRef.current = {}
+      setBackendWorkflowsById({})
+      setBackendWorkflowError(error instanceof Error ? error.message : 'Could not load WMS project workflows.')
+    } finally {
+      if (generation === backendWorkflowGeneration.current) setBackendWorkflowLoading(false)
+    }
+  }, [backendMode, backendAccess])
+
+  const ensureBackendWorkflow = useCallback(async (id: string): Promise<Workflow | null> => {
+    const cached = backendWorkflowsByIdRef.current[id]
+    if (cached) return cached
+    const token = localStorage.getItem('es_access_token')
+    if (!backendMode || !token || !hasBackendCapability(backendAccess, 'space_view')) return null
+    const key = `${token}:${id}`
+    const pending = backendWorkflowInFlight.current.get(key)
+    if (pending) return pending
+    const request = getBackendProjectWorkflow(token, id).then((response) => {
+      const workflow = mapBackendProjectWorkflowDocument(response)
+      if (token !== localStorage.getItem('es_access_token')) return null
+      backendWorkflowsByIdRef.current[id] = workflow
+      setBackendWorkflowsById((previous) => ({ ...previous, [id]: workflow }))
+      return workflow
+    }).catch((error: unknown) => {
+      if (token === localStorage.getItem('es_access_token')) setBackendWorkflowError(error instanceof Error ? error.message : 'Could not load WMS project workflow.')
+      return null
+    }).finally(() => {
+      if (backendWorkflowInFlight.current.get(key) === request) backendWorkflowInFlight.current.delete(key)
+    })
+    backendWorkflowInFlight.current.set(key, request)
+    return request
+  }, [backendMode, backendAccess])
+
+  const ensureBackendWorkflowVersion = useCallback(async (id: string, versionNo: number): Promise<Workflow | null> => {
+    const cacheKey = `${id}:${versionNo}`
+    const cached = backendWorkflowVersionsByKey[cacheKey]
+    if (cached) return cached
+    const token = localStorage.getItem('es_access_token')
+    if (!backendMode || !token || !hasBackendCapability(backendAccess, 'space_view')) return null
+    const cachedVersion = backendWorkflowVersionCache.current.get(cacheKey)
+    if (cachedVersion) return cachedVersion
+    const requestKey = `${token}:${cacheKey}`
+    const pending = backendWorkflowInFlight.current.get(requestKey)
+    if (pending) return pending
+    const request = getBackendProjectWorkflowVersion(token, id, versionNo).then((response) => {
+      const workflow = mapBackendProjectWorkflowDocument(response)
+      if (token !== localStorage.getItem('es_access_token')) return null
+      backendWorkflowVersionCache.current.set(cacheKey, workflow)
+      setBackendWorkflowVersionsByKey((previous) => ({ ...previous, [cacheKey]: workflow }))
+      return workflow
+    }).catch((error: unknown) => {
+      if (token === localStorage.getItem('es_access_token')) setBackendWorkflowError(error instanceof Error ? error.message : 'Could not load the pinned WMS workflow version.')
+      return null
+    }).finally(() => {
+      if (backendWorkflowInFlight.current.get(requestKey) === request) backendWorkflowInFlight.current.delete(requestKey)
+    })
+    backendWorkflowInFlight.current.set(requestKey, request)
+    return request
+  }, [backendMode, backendAccess, backendWorkflowVersionsByKey])
+
   // Ids that resolved to no doc, with the time we last probed. Without this
   // negative cache, ensureWorkflow re-issued a getDoc for a dangling
   // workflowId on EVERY caller recompute (useProjectsAwaitingMyAction re-runs
@@ -483,6 +602,7 @@ export function AppConfigProvider({ children }: { children: ReactNode }) {
   // Fetch a single workflow doc, normalise id from doc path so the in-memory
   // shape always matches the storage key, and write through both caches.
   const refreshWorkflow = useCallback(async (id: string): Promise<Workflow | null> => {
+    if (backendMode) return ensureBackendWorkflow(id)
     const snap = await getDoc(tenantDoc('workflows', id))
     if (!snap.exists()) {
       missingWorkflowIdsRef.current.set(id, Date.now())
@@ -494,12 +614,13 @@ export function AppConfigProvider({ children }: { children: ReactNode }) {
     writeWorkflowCache(normalised)
     setWorkflowsById((prev) => ({ ...prev, [id]: normalised }))
     return normalised
-  }, [])
+  }, [backendMode, ensureBackendWorkflow])
 
   // Fetch the registry doc + every active workflow in parallel. Default to the
   // basic-only registry when no doc exists so a fresh tenant still gets a
   // usable system.
   const refreshRegistry = useCallback(async () => {
+    if (backendMode) return refreshBackendWorkflows()
     const snap = await getDoc(tenantDoc('workflows', WORKFLOW_REGISTRY_ID))
     let next: WorkflowRegistry
     if (snap.exists()) {
@@ -511,10 +632,11 @@ export function AppConfigProvider({ children }: { children: ReactNode }) {
     writeRegistryCache(next)
     // Eager-load every active workflow.
     await Promise.all(next.activeWorkflowIds.map((id) => refreshWorkflow(id).catch(() => null)))
-  }, [refreshWorkflow])
+  }, [backendMode, refreshBackendWorkflows, refreshWorkflow])
 
   const ensureWorkflow = useCallback(
     async (id: string): Promise<Workflow | null> => {
+      if (backendMode) return ensureBackendWorkflow(id)
       if (workflowsById[id]) return workflowsById[id]
       // Probed and absent within the TTL — don't re-issue the getDoc on every
       // caller recompute. Direct refreshWorkflow calls still re-check now.
@@ -527,20 +649,21 @@ export function AppConfigProvider({ children }: { children: ReactNode }) {
       }
       return refreshWorkflow(id)
     },
-    [workflowsById, refreshWorkflow],
+    [backendMode, ensureBackendWorkflow, workflowsById, refreshWorkflow],
   )
 
   // One-shot scan of /workflows/. Pulls every doc (other than the registry
   // sentinel) into the in-memory map so admin surfaces can see seeded-but-
   // inactive workflows without waiting for a registry toggle.
   const discoverWorkflows = useCallback(async () => {
+    if (backendMode) return refreshBackendWorkflows()
     const snap = await getDocs(tenantCol('workflows'))
     await Promise.all(
       snap.docs
         .filter((d) => d.id !== WORKFLOW_REGISTRY_ID)
         .map((d) => refreshWorkflow(d.id).catch(() => null)),
     )
-  }, [refreshWorkflow])
+  }, [backendMode, refreshBackendWorkflows, refreshWorkflow])
 
   // Boot: refresh every doc whose cache is missing or stale. Run in parallel
   // so the UI's first render isn't blocked by a single slow doc. Once the
@@ -587,7 +710,7 @@ export function AppConfigProvider({ children }: { children: ReactNode }) {
         return Promise.resolve()
       })()
 
-      const registryPromise = (() => {
+      const registryPromise = backendMode ? refreshRegistry() : (() => {
         const cachedRegistry = readRegistryCache()
         if (!cachedRegistry || Date.now() - cachedRegistry.fetchedAt > TTL_MS) {
           return refreshRegistry()
@@ -615,7 +738,7 @@ export function AppConfigProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true
     }
-  }, [authLoading, user, refresh, refreshOrg, refreshRegistry, refreshWorkflow])
+  }, [authLoading, user, backendMode, refresh, refreshOrg, refreshRegistry, refreshWorkflow])
 
   // Cross-tab sync. One listener handles every cache: storage events fire on
   // peer tabs when this tab writes through its optimistic setter.
@@ -666,6 +789,15 @@ export function AppConfigProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<AppConfigContextValue>(
     () => ({
+      backendMode,
+      backendWorkflowCatalog,
+      backendWorkflowRegistry,
+      backendWorkflowsById,
+      backendWorkflowVersionsByKey,
+      backendWorkflowLoading,
+      backendWorkflowError,
+      ensureBackendWorkflow,
+      ensureBackendWorkflowVersion,
       config,
       orgStructure,
       workflowRegistry,
@@ -684,6 +816,15 @@ export function AppConfigProvider({ children }: { children: ReactNode }) {
       setWorkflowOptimistic,
     }),
     [
+      backendMode,
+      backendWorkflowCatalog,
+      backendWorkflowRegistry,
+      backendWorkflowsById,
+      backendWorkflowVersionsByKey,
+      backendWorkflowLoading,
+      backendWorkflowError,
+      ensureBackendWorkflow,
+      ensureBackendWorkflowVersion,
       config,
       orgStructure,
       workflowRegistry,
@@ -829,32 +970,17 @@ export function useOrgStructureLive(): { org: OrgStructure | null; loading: bool
 // ─── Workflow registry + workflow hooks (Phase 2b) ────────────────────────
 
 export function useWorkflowRegistry(): WorkflowRegistry {
-  return useAppConfigContext().workflowRegistry
-}
-
-// All workflows in `registry.activeWorkflowIds`, in registry order. Filters
-// out ids whose docs haven't loaded yet so callers can iterate safely.
-export function useActiveWorkflows(): { workflows: Workflow[]; loading: boolean } {
-  const { workflowRegistry, workflowsById, refreshing } = useAppConfigContext()
-  const workflows = useMemo(() => {
-    const out: Workflow[] = []
-    for (const id of workflowRegistry.activeWorkflowIds) {
-      const wf = workflowsById[id]
-      if (wf) out.push(wf)
-    }
-    return out
-  }, [workflowRegistry, workflowsById])
-  // Loading when the registry expects a workflow we haven't loaded yet.
-  const allLoaded = workflowRegistry.activeWorkflowIds.every((id) => workflowsById[id])
-  return { workflows, loading: refreshing || !allLoaded }
+  const context = useAppConfigContext()
+  return selectWorkflowSource(context.backendMode, context.backendWorkflowRegistry, context.workflowRegistry)
 }
 
 // The workflow set as `defaultWorkflowId`, falling back to the first active
 // workflow when default is null. Returns null when no workflow is loaded yet.
 export function useDefaultWorkflow(): Workflow | null {
-  const { workflowRegistry, workflowsById } = useAppConfigContext()
-  const id =
-    workflowRegistry.defaultWorkflowId ?? workflowRegistry.activeWorkflowIds[0] ?? null
+  const context = useAppConfigContext()
+  const workflowRegistry = selectWorkflowSource(context.backendMode, context.backendWorkflowRegistry, context.workflowRegistry)
+  const workflowsById = selectWorkflowSource(context.backendMode, context.backendWorkflowsById, context.workflowsById)
+  const id = defaultWorkflowId(context.backendMode, workflowRegistry.defaultWorkflowId, workflowRegistry.activeWorkflowIds)
   return id ? (workflowsById[id] ?? null) : null
 }
 
@@ -863,7 +989,9 @@ export function useDefaultWorkflow(): Workflow | null {
 // pinned to inactive (but seeded) workflows — the active set is preloaded at
 // boot so callers on active projects get a non-null return immediately.
 export function useWorkflow(workflowId: string | null | undefined): Workflow | null {
-  const { workflowsById, ensureWorkflow } = useAppConfigContext()
+  const context = useAppConfigContext()
+  const workflowsById = selectWorkflowSource(context.backendMode, context.backendWorkflowsById, context.workflowsById)
+  const ensureWorkflow = context.backendMode ? context.ensureBackendWorkflow : context.ensureWorkflow
   const cached = workflowId ? workflowsById[workflowId] : null
 
   useEffect(() => {
@@ -882,9 +1010,21 @@ export function useWorkflow(workflowId: string | null | undefined): Workflow | n
 // has been run across all tenants, the fallback path is dead code — keep it
 // during the rollout window so unbackfilled projects still render.
 export function useProjectWorkflow(
-  project: { workflowId?: string; pinnedWorkflow?: Workflow } | null | undefined,
+  project: { workflowId?: string; workflowVersionNo?: number; pinnedWorkflow?: Workflow } | null | undefined,
 ): Workflow | null {
-  const liveWorkflow = useWorkflow(project?.pinnedWorkflow ? null : project?.workflowId)
+  const context = useAppConfigContext()
+  const backendMode = context.backendMode
+  const ensureBackendWorkflowVersion = context.ensureBackendWorkflowVersion
+  const liveWorkflow = useWorkflow(backendMode ? project?.workflowId : project?.pinnedWorkflow ? null : project?.workflowId)
+  const versionNo = project?.workflowVersionNo
+  const workflowId = project?.workflowId
+  const key = workflowId && versionNo !== undefined ? `${workflowId}:${versionNo}` : ''
+  const pinnedBackendWorkflow = key ? context.backendWorkflowVersionsByKey[key] ?? null : null
+  useEffect(() => {
+    if (!backendMode || !workflowId || versionNo === undefined || pinnedBackendWorkflow) return
+    void ensureBackendWorkflowVersion(workflowId, versionNo).catch(() => null)
+  }, [backendMode, ensureBackendWorkflowVersion, workflowId, versionNo, pinnedBackendWorkflow])
+  if (backendMode) return project?.workflowVersionNo !== undefined ? pinnedBackendWorkflow : liveWorkflow
   if (project?.pinnedWorkflow) return project.pinnedWorkflow
   return liveWorkflow
 }

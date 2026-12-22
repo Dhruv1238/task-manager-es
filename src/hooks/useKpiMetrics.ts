@@ -3,7 +3,7 @@ import { useAllProjects } from './useAllProjects'
 import { useAllUsers } from './useAllUsers'
 import { useAllTeams } from './useAllTeams'
 import { useAuditEvents } from './useAuditEvents'
-import { useActiveWorkflows } from '../contexts/AppConfigContext'
+import { useActiveWorkflows } from './useActiveWorkflows'
 import { buildKpiDemoData } from '../lib/kpi/demoData'
 import {
   activeUsersSeries,

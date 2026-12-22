@@ -11,16 +11,17 @@ import WorkflowPicker from './WorkflowPicker'
 import LeadPickerWithRecommendations from './LeadPickerWithRecommendations'
 import { useAuth } from '../../contexts/AuthContext'
 import {
-  useActiveWorkflows,
   useDefaultWorkflow,
   useOrgStructure,
 } from '../../contexts/AppConfigContext'
+import { useActiveWorkflows } from '../../hooks/useActiveWorkflows'
 import { useAllUsers } from '../../hooks/useAllUsers'
 import { addProject } from '../../lib/firestore'
 import { createBackendSpace, presignBackendProjectFile, registerBackendProjectFile, startBackendProjectWorkflow } from '../../lib/backendApi'
 import { findEntryLeadGate, planCreationAllocation } from '../../lib/creationAllocation'
 import { resolveExactRoleHolders } from '../../lib/permissions/effectivePermissions'
 import { uploadAsset } from '../../lib/uploadAsset'
+import { isValidWmsWorkflowSelection } from '../../lib/workflowReadModel'
 import type { Attachment, User } from '../../types/models'
 import type { Workflow } from '../../types/workflow'
 
@@ -47,8 +48,9 @@ function friendlyError(err: unknown): string {
 export default function NewProjectModal({ open, onClose }: Props) {
   const { user, profile } = useAuth()
   const org = useOrgStructure()
-  const { workflows: activeWorkflows } = useActiveWorkflows()
+  const { workflows: activeWorkflows, loading: workflowsLoading, error: workflowsError } = useActiveWorkflows()
   const defaultWorkflow = useDefaultWorkflow()
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
   const { users } = useAllUsers()
   const navigate = useNavigate()
 
@@ -203,6 +205,10 @@ export default function NewProjectModal({ open, onClose }: Props) {
     if (!user) return
     if (!pickedWorkflow) {
       setError('Pick a workflow.')
+      return
+    }
+    if (backendMode && !isValidWmsWorkflowSelection(pickedWorkflow, workflowsLoading, workflowsError)) {
+      setError(workflowsError ?? 'Select an active WMS project workflow before creating the project.')
       return
     }
     const trimmedTitle = title.trim()
@@ -385,6 +391,7 @@ export default function NewProjectModal({ open, onClose }: Props) {
   const canSubmit =
     !!title.trim() &&
     !!pickedWorkflow &&
+    (!backendMode || isValidWmsWorkflowSelection(pickedWorkflow, workflowsLoading, workflowsError)) &&
     !submitting &&
     requiredRolesFilled &&
     fieldsValid &&
@@ -434,6 +441,15 @@ export default function NewProjectModal({ open, onClose }: Props) {
         className="space-y-5"
         noValidate
       >
+        {backendMode && workflowsLoading && (
+          <p role="status" className="rounded-lg border border-line bg-card px-4 py-3 text-sm text-fg-subtle">Loading project workflows…</p>
+        )}
+        {backendMode && !workflowsLoading && workflowsError && (
+          <p role="alert" className="rounded-lg border border-tone-danger-bd bg-tone-danger-bg px-4 py-3 text-sm text-tone-danger-fg">Could not load project workflows: {workflowsError}</p>
+        )}
+        {backendMode && !workflowsLoading && !workflowsError && activeWorkflows.length === 0 && (
+          <p role="status" className="rounded-lg border border-line bg-card px-4 py-3 text-sm text-fg-subtle">No active project workflows are available. Ask a workspace administrator to configure a project workflow in WMS.</p>
+        )}
         {showWorkflowPicker && (
           <WorkflowPicker
             workflows={activeWorkflows}

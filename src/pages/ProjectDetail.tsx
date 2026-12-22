@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {  onSnapshot, Timestamp } from 'firebase/firestore'
 import { useAuth } from '../contexts/AuthContext'
-import { getBackendProject, getBackendProjectFileDownload, listBackendProjectFiles, mapBackendProject, presignBackendProjectFile, registerBackendProjectFile, setBackendProjectLead } from '../lib/backendApi'
+import { getBackendProject, getBackendProjectFileDownload, getBackendSpace, listBackendProjectFiles, mapBackendProject, presignBackendProjectFile, registerBackendProjectFile, setBackendProjectLead } from '../lib/backendApi'
 import { useAllUsers } from '../hooks/useAllUsers'
 import { useAllTeams } from '../hooks/useAllTeams'
 import { useAllProjectTasks } from '../hooks/useAllProjectTasks'
@@ -297,7 +297,8 @@ export default function ProjectDetail() {
   const [newTaskOpen, setNewTaskOpen] = useState(false)
   const [statusUpdateOpen, setStatusUpdateOpen] = useState(false)
   const [tab, setTab] = useState<ProjectTab>('overview')
-  const { users } = useAllUsers()
+  const { users, getUsersByIds } = useAllUsers()
+  const backendMode = Boolean(localStorage.getItem('es_access_token'))
   const { teams } = useAllTeams()
   // Full task set (includes subtasks) so hierarchy-aware progress can roll up
   // grandchildren. topLevel preserves the previous top-level-only semantics
@@ -341,9 +342,13 @@ export default function ProjectDetail() {
     const token = localStorage.getItem('es_access_token')
     if (token) {
       let cancelled = false
-      Promise.all([getBackendProject(token, projectId), listBackendProjectFiles(token, projectId)]).then(([p, files]) => {
+      Promise.all([
+        getBackendSpace(token, projectId),
+        getBackendProject(token, projectId),
+        listBackendProjectFiles(token, projectId),
+      ]).then(([space, p, files]) => {
         if (cancelled) return
-        setProject({ ...mapBackendProject(p), attachments: files })
+        setProject({ ...mapBackendProject(p, space), attachments: files })
         setNotFound(false)
         setLoadedProjectId(projectId)
       }).catch((e) => {
@@ -376,6 +381,15 @@ export default function ProjectDetail() {
     for (const u of users) m.set(u.uid, u)
     return m
   }, [users])
+
+  const creatorUserId = project?.createdBy ?? ''
+  const creatorLookupAttempted = useRef<string | null>(null)
+  useEffect(() => {
+    if (!backendMode || !creatorUserId || userById.has(creatorUserId)) return
+    if (creatorLookupAttempted.current === creatorUserId) return
+    creatorLookupAttempted.current = creatorUserId
+    void getUsersByIds([creatorUserId])
+  }, [backendMode, creatorUserId, getUsersByIds, userById])
 
   const teamById = useMemo(() => {
     const m = new Map<string, Team>()

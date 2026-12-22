@@ -5,6 +5,7 @@ import { mapTenderKpiRoster } from '../lib/kpi/backendReportMapping'
 import { useAuth } from '../contexts/AuthContext'
 
 export function useTenderKpiReport(filters: { projectWorkflowId?: string; includeEscalation?: boolean; onTimeMonth?: string; rosterMonth?: string }) {
+  const { projectWorkflowId, includeEscalation, onTimeMonth, rosterMonth } = filters
   const { backendAccess } = useAuth()
   const [report, setReport] = useState<TenderKpiReport | null>(null)
   const [roster, setRoster] = useState<Array<{ userId: string; displayName?: string; email?: string }>>([])
@@ -17,15 +18,24 @@ export function useTenderKpiReport(filters: { projectWorkflowId?: string; includ
     const requestId = ++sequence.current
     const token = localStorage.getItem('es_access_token')
     if (!canView) {
-      setReport(null); setRoster([]); setLoading(false); setError('You do not have permission to view reports.')
-      return
+      queueMicrotask(() => {
+        if (!isLatestTenderKpiRequest(sequence.current, requestId)) return
+        setReport(null); setRoster([]); setLoading(false); setError('You do not have permission to view reports.')
+      })
+      return () => { sequence.current += 1 }
     }
     if (!token) {
-      setReport(null); setRoster([]); setLoading(false); setError('A WMS session is required to load reports.')
-      return
+      queueMicrotask(() => {
+        if (!isLatestTenderKpiRequest(sequence.current, requestId)) return
+        setReport(null); setRoster([]); setLoading(false); setError('A WMS session is required to load reports.')
+      })
+      return () => { sequence.current += 1 }
     }
-    setLoading(true); setError(null); setReport(null); setRoster([])
-    void getBackendTenderKpis(token, filters)
+    queueMicrotask(() => {
+      if (!isLatestTenderKpiRequest(sequence.current, requestId)) return
+      setLoading(true); setError(null); setReport(null); setRoster([])
+    })
+    void getBackendTenderKpis(token, { projectWorkflowId, includeEscalation, onTimeMonth, rosterMonth })
       .then(async (data) => {
         if (!isLatestTenderKpiRequest(sequence.current, requestId)) return
         setReport(data)
@@ -49,7 +59,7 @@ export function useTenderKpiReport(filters: { projectWorkflowId?: string; includ
       })
       .finally(() => { if (isLatestTenderKpiRequest(sequence.current, requestId)) setLoading(false) })
     return () => { sequence.current += 1 }
-  }, [canView, filters.projectWorkflowId, filters.includeEscalation, filters.onTimeMonth, filters.rosterMonth])
+  }, [canView, projectWorkflowId, includeEscalation, onTimeMonth, rosterMonth])
 
   return { report, roster, loading, error, canView }
 }
